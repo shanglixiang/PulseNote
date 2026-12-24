@@ -206,6 +206,11 @@ export interface AppSettings {
   tagGroups: string[];
   collapsedTagGroups: string[];
   todoRowTintMode: RowTintMode;
+
+  // Remote GitHub Releases update settings
+  autoCheckUpdates: boolean;
+  updateMirrorPrefix: string;
+  skippedUpdateVersion: string;
 }
 
 export function defaultSettings(): AppSettings {
@@ -250,7 +255,11 @@ export function defaultSettings(): AppSettings {
     hiddenSidebarModules: [],
     tagGroups: ['优先级', '工作项目', '个人'],
     collapsedTagGroups: [],
-    todoRowTintMode: 'tag'
+    todoRowTintMode: 'tag',
+
+    autoCheckUpdates: true,
+    updateMirrorPrefix: '',
+    skippedUpdateVersion: ''
   };
 }
 

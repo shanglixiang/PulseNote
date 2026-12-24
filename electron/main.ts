@@ -23,6 +23,13 @@ import {
 } from './services/storage';
 import { exportAllMarkdownToFolder, exportWeekMarkdownToFolder, importTyporaFromPaths } from './services/typora';
 import { syncWithWebDAV, testWebDAVConnection } from './services/webdav';
+import {
+  cancelUpdateDownload,
+  checkForGitHubUpdates,
+  downloadReleaseAsset,
+  installDownloadedUpdate
+} from './services/updater';
+import { ReleaseAssetInfo } from '../src/shared/semver';
 
 // Required on Windows 10/11 for native toast notifications & taskbar icon grouping
 app.setAppUserModelId('com.pulsenote.desktop');
@@ -227,6 +234,15 @@ function configureAppMenu(): void {
         label: '轻笺 PulseNote',
         submenu: [
           { role: 'about', label: '关于轻笺 PulseNote' },
+          {
+            label: '检查更新...',
+            click: () => {
+              showOrCreateMainWindow();
+              setTimeout(() => {
+                mainWindow?.webContents.send('app:openUpdateCheck');
+              }, 120);
+            }
+          },
           { type: 'separator' },
           { role: 'services', label: '服务' },
           { type: 'separator' },
@@ -323,6 +339,15 @@ function createTray(): void {
         label: '立即预览早间待办简报',
         click: () => {
           mainWindow?.webContents.send('app:triggerMorningBriefing');
+        }
+      },
+      {
+        label: '检查新版本更新...',
+        click: () => {
+          showOrCreateMainWindow();
+          setTimeout(() => {
+            mainWindow?.webContents.send('app:openUpdateCheck');
+          }, 120);
         }
       },
       { type: 'separator' },
@@ -623,6 +648,40 @@ function registerIpcHandlers(): void {
   ipcMain.handle('app:quit', () => {
     isQuitting = true;
     app.quit();
+  });
+
+  ipcMain.handle('app:getVersion', () => {
+    return app.getVersion();
+  });
+
+  ipcMain.handle('updater:check', (_e, mirrorPrefix?: string) => {
+    return checkForGitHubUpdates(app.getVersion(), mirrorPrefix ?? currentSettings.updateMirrorPrefix);
+  });
+
+  ipcMain.handle(
+    'updater:download',
+    (_e, payload: { asset: ReleaseAssetInfo; mirrorPrefix?: string }) => {
+      return downloadReleaseAsset(
+        payload.asset,
+        payload.mirrorPrefix ?? currentSettings.updateMirrorPrefix,
+        (progress) => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('updater:progress', progress);
+          }
+        }
+      );
+    }
+  );
+
+  ipcMain.handle('updater:cancel', () => {
+    cancelUpdateDownload();
+  });
+
+  ipcMain.handle('updater:install', (_e, filePath: string) => {
+    return installDownloadedUpdate(filePath, () => {
+      isQuitting = true;
+      app.quit();
+    });
   });
 }
 

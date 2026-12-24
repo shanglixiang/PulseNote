@@ -3,8 +3,13 @@
   "productName": "PulseNote",
   "version": "1.0.0",
   "description": "轻笺 PulseNote - 跨平台日周工作待办、周总结、日历回顾与智能提醒笔记软件",
-  "author": "PulseNote",
+  "author": "shanglixiang",
   "license": "MIT",
+  "homepage": "https://github.com/shanglixiang/PulseNote",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/shanglixiang/PulseNote.git"
+  },
   "main": "dist-electron/electron/main.js",
   "scripts": {
     "dev:web": "vite",
@@ -12,10 +17,10 @@
     "build:electron": "tsc -p tsconfig.electron.json",
     "build": "npm run build:web && npm run build:electron",
     "test": "tsx --test tests/core.test.ts",
-    "dist:win": "npm run build && electron-builder --win nsis --x64",
-    "dist:win:from-mac": "npm run build && electron-builder --win nsis --x64 -c.win.signAndEditExecutable=false",
-    "dist:mac": "npm run build && electron-builder --mac dmg --arm64",
-    "dist:all": "npm run build && electron-builder --win nsis --x64 --mac dmg --arm64"
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:win:from-mac": "npm run build && electron-builder --win nsis --x64 -c.win.signAndEditExecutable=false --publish never",
+    "dist:mac": "npm run build && electron-builder --mac dmg --arm64 --publish never",
+    "dist:all": "npm run build && electron-builder --win nsis --x64 --mac dmg --arm64 --publish never"
   },
   "dependencies": {
     "lucide-react": "^0.469.0",
@@ -84,6 +89,13 @@
     },
     "dmg": {
       "title": "PulseNote"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "shanglixiang",
+        "repo": "PulseNote"
+      }
+    ]
   }
 }

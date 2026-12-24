@@ -1,8 +1,11 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ArrowUpCircle,
   Bell,
+  CheckCircle2,
   Cloud,
   Download,
+  ExternalLink,
   FileCode2,
   FolderInput,
   FolderOpen,
@@ -23,10 +26,15 @@ import {
   SidebarModuleId,
   WeeklyTabMode
 } from '../shared/types';
-import { useApp } from '../store/AppContext';
+import {
+  formatBytes,
+  GITHUB_RELEASES_URL,
+  GITHUB_REPO_URL
+} from '../shared/semver';
+import { SettingsTabId, useApp } from '../store/AppContext';
 import { TimePicker } from '../components/DateTimePicker';
 
-type SettingsTab = 'reminders' | 'sync' | 'typora' | 'views' | 'appearance';
+type SettingsTab = SettingsTabId;
 
 const SIDEBAR_MODULE_META: Array<{ id: SidebarModuleId; label: string }> = [
   { id: 'calendar', label: '日历回顾' },
@@ -43,6 +51,15 @@ export const SettingsModal: React.FC = () => {
     updateSettings,
     settingsOpen,
     setSettingsOpen,
+    settingsInitialTab,
+    appVersion,
+    updateInfo,
+    checkingUpdate,
+    updateDownload,
+    checkForUpdates,
+    downloadAvailableUpdate,
+    cancelUpdateDownload,
+    installDownloadedUpdate,
     activeDataPath,
     defaultDataPath,
     importTyporaFromPicker,
@@ -57,10 +74,16 @@ export const SettingsModal: React.FC = () => {
     deleteTagGroup
   } = useApp();
 
-  const [tab, setTab] = useState<SettingsTab>('reminders');
+  const [tab, setTab] = useState<SettingsTab>(settingsInitialTab);
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [newGroupInput, setNewGroupInput] = useState('');
+
+  useEffect(() => {
+    if (settingsOpen) {
+      setTab(settingsInitialTab);
+    }
+  }, [settingsOpen, settingsInitialTab]);
 
   if (!settingsOpen) return null;
 
@@ -113,7 +136,8 @@ export const SettingsModal: React.FC = () => {
                 ['views', '视图与标签组', LayoutGrid],
                 ['sync', '存储与坚果云同步', Cloud],
                 ['typora', 'Typora 迁移', FileCode2],
-                ['appearance', '外观与通用', Palette]
+                ['appearance', '外观与通用', Palette],
+                ['about', '关于与更新', ArrowUpCircle]
               ] as const
             ).map(([id, label, Icon]) => (
               <button
@@ -123,7 +147,14 @@ export const SettingsModal: React.FC = () => {
                 onClick={() => setTab(id)}
               >
                 <Icon size={15} />
-                <span>{label}</span>
+                <span style={{ flex: 1, textAlign: 'left' }}>{label}</span>
+                {id === 'about' && updateInfo?.hasUpdate && (
+                  <span
+                    className="tag-dot"
+                    style={{ background: '#10b981' }}
+                    title={`有新版本 v${updateInfo.latestVersion}`}
+                  />
+                )}
               </button>
             ))}
           </nav>
@@ -788,6 +819,259 @@ export const SettingsModal: React.FC = () => {
                   </button>
                 </div>
               </div>
+            )}
+
+            {/* ABOUT & UPDATES TAB */}
+            {tab === 'about' && (
+              <>
+                <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                      <div className="brand-logo" style={{ width: 40, height: 40, fontSize: 18 }}>
+                        轻
+                      </div>
+                      <div>
+                        <div style={{ fontSize: 15.5, fontWeight: 700 }}>轻笺 · PulseNote</div>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          当前版本：v{appVersion} ·{' '}
+                          {window.pulseNote.platform === 'darwin' ? 'macOS' : 'Windows'} 桌面端
+                        </div>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={checkingUpdate || updateDownload?.status === 'downloading'}
+                      onClick={() => void checkForUpdates(false)}
+                    >
+                      <RefreshCw size={14} />
+                      {checkingUpdate ? '正在检查...' : '检查更新'}
+                    </button>
+                  </div>
+
+                  {/* Update check result panel */}
+                  {updateInfo && (
+                    <div
+                      style={{
+                        padding: 12,
+                        borderRadius: 10,
+                        background: updateInfo.hasUpdate
+                          ? 'rgba(16, 185, 129, 0.08)'
+                          : 'var(--bg-input)',
+                        border: `1px solid ${
+                          updateInfo.hasUpdate ? 'rgba(16, 185, 129, 0.35)' : 'var(--border)'
+                        }`,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 10
+                      }}
+                    >
+                      {!updateInfo.ok ? (
+                        <div style={{ fontSize: 12.5, color: '#ef4444' }}>
+                          {updateInfo.error || '检查更新失败，请检查网络连接'}
+                        </div>
+                      ) : updateInfo.noReleasesYet ? (
+                        <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>
+                          GitHub 仓库暂未发布正式 Release 版本（当前运行 v{updateInfo.currentVersion}）。
+                        </div>
+                      ) : !updateInfo.hasUpdate ? (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 7,
+                            fontSize: 13,
+                            color: '#10b981',
+                            fontWeight: 600
+                          }}
+                        >
+                          <CheckCircle2 size={15} />
+                          当前已是最新版本（v{updateInfo.currentVersion}）
+                        </div>
+                      ) : (
+                        <>
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                            <div style={{ fontSize: 13.5, fontWeight: 700, color: '#10b981' }}>
+                              发现新版本：{updateInfo.releaseName || `v${updateInfo.latestVersion}`}
+                            </div>
+                            {updateInfo.publishedAt && (
+                              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                {new Date(updateInfo.publishedAt).toLocaleDateString('zh-CN')}
+                              </span>
+                            )}
+                          </div>
+
+                          {updateInfo.releaseNotes && (
+                            <div
+                              style={{
+                                fontSize: 12,
+                                color: 'var(--text-secondary)',
+                                background: 'var(--bg-surface)',
+                                border: '1px solid var(--border)',
+                                borderRadius: 8,
+                                padding: 10,
+                                maxHeight: 130,
+                                overflowY: 'auto',
+                                whiteSpace: 'pre-wrap',
+                                lineHeight: 1.6
+                              }}
+                            >
+                              {updateInfo.releaseNotes}
+                            </div>
+                          )}
+
+                          {updateDownload?.status === 'downloading' ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12 }}>
+                                <span>正在下载安装包... {updateDownload.percent}%</span>
+                                <span style={{ color: 'var(--text-muted)' }}>
+                                  {formatBytes(updateDownload.transferredBytes)} /{' '}
+                                  {formatBytes(updateDownload.totalBytes)}
+                                </span>
+                              </div>
+                              <div className="progress-track">
+                                <div
+                                  className="progress-fill"
+                                  style={{ width: `${updateDownload.percent}%` }}
+                                />
+                              </div>
+                              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  onClick={() => void cancelUpdateDownload()}
+                                >
+                                  取消下载
+                                </button>
+                              </div>
+                            </div>
+                          ) : updateDownload?.status === 'completed' && updateDownload.filePath ? (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-primary"
+                                  onClick={() => void installDownloadedUpdate()}
+                                >
+                                  <Download size={14} />
+                                  {window.pulseNote.platform === 'darwin'
+                                    ? '打开 DMG 安装镜像'
+                                    : '立即安装并重启'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn"
+                                  onClick={() =>
+                                    void window.pulseNote.openExternal(
+                                      updateInfo.htmlUrl || GITHUB_RELEASES_URL
+                                    )
+                                  }
+                                >
+                                  <ExternalLink size={13} /> 查看 Release 页面
+                                </button>
+                              </div>
+                              {window.pulseNote.platform === 'darwin' && (
+                                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                  提示：macOS 端打开 DMG 后将 PulseNote 拖入 Applications 替换即可，原有待办与周报数据完整保留。
+                                </div>
+                              )}
+                            </div>
+                          ) : (
+                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                              {updateInfo.asset && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary"
+                                  onClick={() => void downloadAvailableUpdate()}
+                                >
+                                  <Download size={14} />
+                                  下载新版（{updateInfo.asset.name} ·{' '}
+                                  {formatBytes(updateInfo.asset.size)}）
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                className="btn"
+                                onClick={() =>
+                                  void window.pulseNote.openExternal(
+                                    updateInfo.htmlUrl || GITHUB_RELEASES_URL
+                                  )
+                                }
+                              >
+                                <ExternalLink size={13} /> 在浏览器打开 Release
+                              </button>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  )}
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void window.pulseNote.openExternal(GITHUB_REPO_URL)}
+                    >
+                      <ExternalLink size={13} /> GitHub 项目主页
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void window.pulseNote.openExternal(GITHUB_RELEASES_URL)}
+                    >
+                      <ExternalLink size={13} /> 历史版本与下载页
+                    </button>
+                  </div>
+                </div>
+
+                <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div className="switch-row">
+                    <div>
+                      <strong>启动时自动检查更新</strong>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        每次启动软件后静默请求 GitHub Releases，有新版本时在顶部柔和提醒
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`switch${settings.autoCheckUpdates ? ' on' : ''}`}
+                      onClick={() =>
+                        void updateSettings({ autoCheckUpdates: !settings.autoCheckUpdates })
+                      }
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                  </div>
+
+                  <div className="field-group">
+                    <span className="field-label">GitHub 安装包下载加速镜像前缀（可选）</span>
+                    <input
+                      className="input"
+                      value={settings.updateMirrorPrefix}
+                      onChange={(e) => void updateSettings({ updateMirrorPrefix: e.target.value })}
+                      placeholder="留空则直连 GitHub；如国内下载慢可填镜像前缀，例如 https://gh-proxy.com/"
+                    />
+                  </div>
+
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--text-muted)',
+                      background: 'var(--bg-input)',
+                      padding: '8px 10px',
+                      borderRadius: 8,
+                      lineHeight: 1.6
+                    }}
+                  >
+                    <strong>作者发版速查：</strong>在项目目录运行{' '}
+                    <code>npm version patch &amp;&amp; git push origin main --tags</code>
+                    ，GitHub Actions 会自动并行打包 Windows <code>.exe</code> 与 macOS{' '}
+                    <code>.dmg</code> 并发布到 Releases，已安装客户端随后即可检测到新版本。
+                  </div>
+                </div>
+              </>
             )}
           </div>
         </div>

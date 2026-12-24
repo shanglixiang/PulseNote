@@ -1,5 +1,6 @@
 import { AppSettings, ReminderAlertPayload, TodoItem, WorkNote, WorkspaceSnapshot } from './types';
 import { TyporaImportResult } from './typoraParser';
+import { ReleaseAssetInfo, UpdateCheckResult, UpdateDownloadProgress } from './semver';
 
 export type AlertAction =
   | { alertId: string; kind: 'completeTodo'; todoId: string }
@@ -62,4 +63,15 @@ export interface PulseNoteAPI {
   hideTrayWindow(): Promise<void>;
   setLaunchAtLogin(enabled: boolean): Promise<boolean>;
   quitApp(): Promise<void>;
+
+  getAppVersion(): Promise<string>;
+  checkForUpdates(mirrorPrefix?: string): Promise<UpdateCheckResult>;
+  downloadUpdate(payload: {
+    asset: ReleaseAssetInfo;
+    mirrorPrefix?: string;
+  }): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean; error?: string }>;
+  cancelUpdateDownload(): Promise<void>;
+  installUpdate(filePath: string): Promise<{ ok: boolean; error?: string }>;
+  onUpdateDownloadProgress(cb: (progress: UpdateDownloadProgress) => void): () => void;
+  onOpenUpdateCheck(cb: () => void): () => void;
 }

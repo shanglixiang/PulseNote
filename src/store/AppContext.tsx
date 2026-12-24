@@ -39,6 +39,9 @@ import { DEADLINE_URGENCY_META } from '../shared/types';
 import { evaluateDueReminders } from '../shared/reminderEngine';
 import { generateWeeklySummary } from '../shared/summary';
 import { AlertAction } from '../shared/ipc';
+import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
+
+export type SettingsTabId = 'reminders' | 'views' | 'sync' | 'typora' | 'appearance' | 'about';
 
 export type SidebarSection =
   | 'home'
@@ -73,6 +76,18 @@ interface AppContextValue {
   setSearchQuery: (q: string) => void;
   settingsOpen: boolean;
   setSettingsOpen: (open: boolean) => void;
+  settingsInitialTab: SettingsTabId;
+  openSettingsTab: (tab?: SettingsTabId) => void;
+  appVersion: string;
+  updateInfo: UpdateCheckResult | null;
+  checkingUpdate: boolean;
+  updateDownload: UpdateDownloadProgress | null;
+  updateBannerDismissed: boolean;
+  checkForUpdates: (silent?: boolean) => Promise<UpdateCheckResult | null>;
+  downloadAvailableUpdate: () => Promise<void>;
+  cancelUpdateDownload: () => Promise<void>;
+  installDownloadedUpdate: () => Promise<void>;
+  dismissUpdateBanner: (skipVersion?: boolean) => void;
   toastMessage: string | null;
   showToast: (msg: string) => void;
   syncStatusText: string;
@@ -249,9 +264,21 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const [selectedWeekAnchor, setSelectedWeekAnchor] = useState<Date>(() => startOfDay(new Date()));
   const [searchQuery, setSearchQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('reminders');
+  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [syncStatusText, setSyncStatusText] = useState('未同步');
   const [isSyncing, setIsSyncing] = useState(false);
+  const autoCheckedUpdateRef = useRef(false);
+
+  const openSettingsTab = useCallback((tab: SettingsTabId = 'reminders') => {
+    setSettingsInitialTab(tab);
+    setSettingsOpen(true);
+  }, []);
 
   const toastTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
@@ -358,6 +385,126 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       setSettings(remoteSettings);
     });
   }, []);
+
+  // Load app version & listen for updater progress / menu update trigger
+  useEffect(() => {
+    void window.pulseNote.getAppVersion().then((v) => {
+      if (v) setAppVersion(v);
+    });
+  }, []);
+
+  const checkForUpdates = useCallback(
+    async (silent = false): Promise<UpdateCheckResult | null> => {
+      setCheckingUpdate(true);
+      try {
+        const res = await window.pulseNote.checkForUpdates(stateRef.current.settings.updateMirrorPrefix);
+        setUpdateInfo(res);
+        if (res.hasUpdate) {
+          setUpdateBannerDismissed(false);
+        } else if (!silent) {
+          if (!res.ok) {
+            showToast(res.error || '检查更新失败');
+          } else if (res.noReleasesYet) {
+            showToast('GitHub 仓库暂未发布 Release 版本');
+          } else {
+            showToast(`当前已是最新版本 v${res.currentVersion}`);
+          }
+        }
+        return res;
+      } catch (err) {
+        if (!silent) {
+          showToast(`检查更新出错：${err instanceof Error ? err.message : String(err)}`);
+        }
+        return null;
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [showToast]
+  );
+
+  const downloadAvailableUpdate = useCallback(async () => {
+    if (!updateInfo?.asset) {
+      if (updateInfo?.htmlUrl) {
+        await window.pulseNote.openExternal(updateInfo.htmlUrl);
+      }
+      return;
+    }
+    setUpdateDownload({
+      status: 'downloading',
+      percent: 0,
+      transferredBytes: 0,
+      totalBytes: updateInfo.asset.size
+    });
+    const res = await window.pulseNote.downloadUpdate({
+      asset: updateInfo.asset,
+      mirrorPrefix: stateRef.current.settings.updateMirrorPrefix
+    });
+    if (res.ok && res.filePath) {
+      showToast('新版本安装包下载完成，点击按钮即可安装');
+    } else if (!res.cancelled && res.error) {
+      showToast(res.error);
+    }
+  }, [updateInfo, showToast]);
+
+  const cancelUpdateDownload = useCallback(async () => {
+    await window.pulseNote.cancelUpdateDownload();
+    setUpdateDownload(null);
+    showToast('已取消下载');
+  }, [showToast]);
+
+  const installDownloadedUpdate = useCallback(async () => {
+    const filePath = updateDownload?.filePath;
+    if (!filePath) return;
+    const res = await window.pulseNote.installUpdate(filePath);
+    if (!res.ok && res.error) {
+      showToast(res.error);
+    } else if (window.pulseNote.platform === 'darwin') {
+      showToast('已打开 DMG 安装镜像，请将 PulseNote 拖入 Applications 覆盖即可');
+    } else {
+      showToast('正在启动安装程序并退出当前版本...');
+    }
+  }, [updateDownload, showToast]);
+
+  const dismissUpdateBanner = useCallback(
+    (skipVersion = false) => {
+      setUpdateBannerDismissed(true);
+      if (skipVersion && updateInfo?.latestVersion) {
+        const next = { ...stateRef.current.settings, skippedUpdateVersion: updateInfo.latestVersion };
+        setSettings(next);
+        void window.pulseNote.saveSettings(next);
+        showToast(`已忽略 v${updateInfo.latestVersion} 弹窗提示，仍可在设置中随时更新`);
+      }
+    },
+    [updateInfo, showToast]
+  );
+
+  useEffect(() => {
+    if (isSecondaryWindow) return;
+    const offProgress = window.pulseNote.onUpdateDownloadProgress((progress) => {
+      setUpdateDownload(progress);
+    });
+    const offOpen = window.pulseNote.onOpenUpdateCheck(() => {
+      setSettingsInitialTab('about');
+      setSettingsOpen(true);
+      void checkForUpdates(false);
+    });
+    return () => {
+      offProgress();
+      offOpen();
+    };
+  }, [isSecondaryWindow, checkForUpdates]);
+
+  // Silent startup update check (5s after load)
+  useEffect(() => {
+    if (!loaded || isSecondaryWindow || autoCheckedUpdateRef.current) return;
+    if (!settings.autoCheckUpdates) return;
+    autoCheckedUpdateRef.current = true;
+    const timer = window.setTimeout(() => {
+      void checkForUpdates(true);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [loaded, isSecondaryWindow, settings.autoCheckUpdates, checkForUpdates]);
 
   // Derived active lists
   const activeTodos = useMemo(() => todos.filter((t) => !t.isDeleted), [todos]);
@@ -1338,6 +1485,18 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     setSearchQuery,
     settingsOpen,
     setSettingsOpen,
+    settingsInitialTab,
+    openSettingsTab,
+    appVersion,
+    updateInfo,
+    checkingUpdate,
+    updateDownload,
+    updateBannerDismissed,
+    checkForUpdates,
+    downloadAvailableUpdate,
+    cancelUpdateDownload,
+    installDownloadedUpdate,
+    dismissUpdateBanner,
     toastMessage,
     showToast,
     syncStatusText,

@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import { AlertAction, PulseNoteAPI } from '../src/shared/ipc';
+import { UpdateDownloadProgress } from '../src/shared/semver';
 
 const api: PulseNoteAPI = {
   platform: process.platform,
@@ -50,7 +51,23 @@ const api: PulseNoteAPI = {
   },
   hideTrayWindow: () => ipcRenderer.invoke('window:hideTray'),
   setLaunchAtLogin: (enabled) => ipcRenderer.invoke('app:setLaunchAtLogin', enabled),
-  quitApp: () => ipcRenderer.invoke('app:quit')
+  quitApp: () => ipcRenderer.invoke('app:quit'),
+
+  getAppVersion: () => ipcRenderer.invoke('app:getVersion'),
+  checkForUpdates: (mirrorPrefix) => ipcRenderer.invoke('updater:check', mirrorPrefix),
+  downloadUpdate: (payload) => ipcRenderer.invoke('updater:download', payload),
+  cancelUpdateDownload: () => ipcRenderer.invoke('updater:cancel'),
+  installUpdate: (filePath) => ipcRenderer.invoke('updater:install', filePath),
+  onUpdateDownloadProgress: (cb) => {
+    const listener = (_e: Electron.IpcRendererEvent, progress: UpdateDownloadProgress) => cb(progress);
+    ipcRenderer.on('updater:progress', listener);
+    return () => ipcRenderer.removeListener('updater:progress', listener);
+  },
+  onOpenUpdateCheck: (cb) => {
+    const listener = () => cb();
+    ipcRenderer.on('app:openUpdateCheck', listener);
+    return () => ipcRenderer.removeListener('app:openUpdateCheck', listener);
+  }
 };
 
 contextBridge.exposeInMainWorld('pulseNote', api);

@@ -20,6 +20,11 @@ import {
 } from '../src/shared/types';
 import { resolveTodoTintColor } from '../src/shared/tint';
 import { getDayScheduleInfo } from '../src/shared/chineseCalendar';
+import {
+  applyMirrorPrefix,
+  compareSemver,
+  selectPlatformReleaseAsset
+} from '../src/shared/semver';
 import { evaluateDueReminders } from '../src/shared/reminderEngine';
 import { mergeSnapshots } from '../src/shared/merge';
 import { generateWeeklySummary } from '../src/shared/summary';
@@ -464,4 +469,29 @@ test('mergeSnapshots merges customDayMarks by latest updatedAt', () => {
   assert.equal(merged.customDayMarks?.['2026-12-24']?.kind, 'holiday');
   assert.equal(merged.customDayMarks?.['2026-12-24']?.label, '公司福利假');
   assert.equal(merged.customDayMarks?.['2026-12-25']?.kind, 'leave');
+});
+
+test('SemVer comparison, platform release asset matching, and mirror prefix work reliably', () => {
+  assert.equal(compareSemver('v1.0.1', '1.0.0'), 1);
+  assert.equal(compareSemver('1.2.0', 'v1.10.0'), -1);
+  assert.equal(compareSemver('v1.0.0', '1.0.0'), 0);
+  assert.equal(compareSemver('1.0.1', '1.0.1-beta.1'), 1);
+
+  const assets = [
+    { name: 'PulseNote-Setup-1.0.1.exe.blockmap', downloadUrl: 'https://github.com/a/b/r/bm', size: 100 },
+    { name: 'PulseNote-Setup-1.0.1.exe', downloadUrl: 'https://github.com/a/b/r/setup.exe', size: 80_000_000 },
+    { name: 'PulseNote-1.0.1-arm64.dmg', downloadUrl: 'https://github.com/a/b/r/arm64.dmg', size: 99_000_000 }
+  ];
+
+  assert.equal(selectPlatformReleaseAsset(assets, 'win32', 'x64')?.name, 'PulseNote-Setup-1.0.1.exe');
+  assert.equal(selectPlatformReleaseAsset(assets, 'darwin', 'arm64')?.name, 'PulseNote-1.0.1-arm64.dmg');
+
+  assert.equal(
+    applyMirrorPrefix('https://github.com/shanglixiang/PulseNote/releases/download/v1.0.1/a.dmg', ''),
+    'https://github.com/shanglixiang/PulseNote/releases/download/v1.0.1/a.dmg'
+  );
+  assert.equal(
+    applyMirrorPrefix('https://github.com/shanglixiang/PulseNote/releases/download/v1.0.1/a.dmg', 'https://gh-proxy.com'),
+    'https://gh-proxy.com/https://github.com/shanglixiang/PulseNote/releases/download/v1.0.1/a.dmg'
+  );
 });

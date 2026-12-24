@@ -61,6 +61,17 @@ npm run dist:all
    - 密码：刚才生成的第三方应用密码（非登录密码）
 3. 点击「测试连接」后即可启用定时自动双向同步。
 
-## GitHub Actions 自动发版
+## GitHub Actions 自动发版与客户端远程更新
 
-项目内置 [.github/workflows/release.yml](.github/workflows/release.yml)，推送 `v*` 标签（如 `git tag v1.0.0 && git push --tags`）即可自动在 Windows 与 macOS Runner 上并行构建并发布安装包。
+项目内置 [.github/workflows/release.yml](.github/workflows/release.yml) 以及客户端远程检查更新能力：
+
+1. **作者发布新版本（仅需 1 条命令）**：
+   ```bash
+   # 自动递增补丁版本号（如 1.0.0 -> 1.0.1）、提交并打上 v1.0.1 标签
+   npm version patch && git push origin main --tags
+   ```
+   （小版本升级可用 `npm version minor`，大版本升级可用 `npm version major`。）
+2. **云端自动打包发布**：推送 `v*` 标签后，GitHub Actions 会在 Windows 与 macOS Runner 上并行测试、打包并自动发布到 [GitHub Releases](https://github.com/shanglixiang/PulseNote/releases)，附上 `.exe` 和 `.dmg` 安装包及自动生成的更新日志。
+3. **客户端自动检测与更新**：
+   - 客户端启动时默认静默检查最新 Release（可在「设置 → 关于与更新」中开关或手动点击「检查更新」，支持配置国内下载镜像前缀）；
+   - 发现新版本后支持应用内实时进度条下载：Windows 端下载完成后一键拉起安装并退出旧版自动覆盖升级；macOS 端下载完成后自动打开 `.dmg` 镜像拖入覆盖，用户数据完整保留。

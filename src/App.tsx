@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import {
   Archive,
+  ArrowUpCircle,
   BellRing,
   CalendarDays,
   ChevronDown,
@@ -135,7 +136,10 @@ const MainWorkspaceShell: React.FC = () => {
     archiveWeeks,
     searchQuery,
     setSearchQuery,
-    setSettingsOpen,
+    openSettingsTab,
+    updateInfo,
+    updateBannerDismissed,
+    dismissUpdateBanner,
     ensureTag,
     createTagGroup,
     toggleTagGroupCollapsed,
@@ -580,9 +584,16 @@ const MainWorkspaceShell: React.FC = () => {
           <button
             type="button"
             className="sidebar-footer-btn"
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettingsTab(updateInfo?.hasUpdate ? 'about' : 'reminders')}
           >
             <Settings size={14} /> 设置
+            {updateInfo?.hasUpdate && (
+              <span
+                className="tag-dot"
+                style={{ background: '#10b981', marginLeft: 2 }}
+                title={`发现新版本 v${updateInfo.latestVersion}`}
+              />
+            )}
           </button>
           {settings.webDAVEnabled && (
             <button
@@ -624,6 +635,51 @@ const MainWorkspaceShell: React.FC = () => {
       </main>
 
       <SettingsModal />
+
+      {updateInfo?.hasUpdate &&
+        !updateBannerDismissed &&
+        settings.skippedUpdateVersion !== updateInfo.latestVersion && (
+          <div
+            className="toast-banner"
+            style={{
+              bottom: toastMessage ? 66 : 20,
+              borderColor: 'rgba(16, 185, 129, 0.45)',
+              gap: 10,
+              maxWidth: 460
+            }}
+          >
+            <ArrowUpCircle size={16} color="#10b981" style={{ flexShrink: 0 }} />
+            <span style={{ flex: 1 }}>
+              发现新版本 <strong>v{updateInfo.latestVersion}</strong>
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              style={{ height: 24, padding: '0 9px', fontSize: 11.5 }}
+              onClick={() => openSettingsTab('about')}
+            >
+              查看更新
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ height: 24, padding: '0 6px', fontSize: 11 }}
+              onClick={() => dismissUpdateBanner(true)}
+              title="忽略此版本提醒"
+            >
+              忽略
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon"
+              style={{ width: 22, height: 22 }}
+              onClick={() => dismissUpdateBanner(false)}
+              title="稍后提醒"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        )}
 
       {toastMessage && <div className="toast-banner">{toastMessage}</div>}
     </div>
