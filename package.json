@@ -1,7 +1,7 @@
 {
   "name": "pulsenote",
   "productName": "PulseNote",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "轻笺 PulseNote - 跨平台日周工作待办、周总结、日历回顾与智能提醒笔记软件",
   "author": "shanglixiang",
   "license": "MIT",
@@ -58,7 +58,9 @@
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ],
       "artifactName": "${productName}-Setup-${version}.${ext}"
@@ -72,7 +74,10 @@
       "shortcutName": "轻笺 PulseNote",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
-      "installerLanguages": ["zh_CN", "en_US"],
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
       "language": "2052"
     },
     "mac": {
@@ -81,7 +86,9 @@
       "target": [
         {
           "target": "dmg",
-          "arch": ["arm64"]
+          "arch": [
+            "arm64"
+          ]
         }
       ],
       "artifactName": "${productName}-${version}-${arch}.${ext}",
