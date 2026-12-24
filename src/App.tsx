@@ -687,7 +687,7 @@ const MainWorkspaceShell: React.FC = () => {
 };
 
 export const App: React.FC = () => {
-  const hash = window.location.hash.replace(/^#/, '');
+  const hash = window.location.hash.replace(/^#\/?/, '');
 
   if (hash.startsWith('alert/')) {
     const id = decodeURIComponent(hash.slice('alert/'.length));

@@ -87,7 +87,7 @@ fn toggle_tray_popover(app: &AppHandle, icon_rect: Rect) {
         return;
     }
 
-    let builder = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("index.html#/tray".into()))
+    let builder = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("index.html#tray".into()))
         .title("轻笺速记")
         .inner_size(376.0, 500.0)
         .resizable(false)
@@ -290,7 +290,7 @@ fn show_floating_alert(
         return Ok(());
     }
 
-    let url = format!("index.html#/alert/{}", id);
+    let url = format!("index.html#alert/{}", id);
     let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
         .title("轻笺提醒")
         .inner_size(416.0, height)
