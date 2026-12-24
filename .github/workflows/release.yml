@@ -27,9 +27,18 @@ jobs:
           path: |
             dist/PulseNote-Setup-*.exe
             dist/PulseNote-Setup-*.exe.blockmap
+      - name: Upload Windows installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/PulseNote-Setup-*.exe
+            dist/PulseNote-Setup-*.exe.blockmap
 
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -45,24 +54,12 @@ jobs:
           path: |
             dist/PulseNote-*-arm64.dmg
             dist/PulseNote-*-arm64.dmg.blockmap
-
-  publish-release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [build-windows, build-macos]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-          merge-multiple: true
-      - name: List release assets
-        run: ls -lh release-assets
-      - name: Publish GitHub Release
+      - name: Upload macOS DMG to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            release-assets/*.exe
-            release-assets/*.dmg
-            release-assets/*.blockmap
+            dist/PulseNote-*-arm64.dmg
+            dist/PulseNote-*-arm64.dmg.blockmap

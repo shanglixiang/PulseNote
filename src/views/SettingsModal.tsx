@@ -978,29 +978,36 @@ export const SettingsModal: React.FC = () => {
                               )}
                             </div>
                           ) : (
-                            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                              {updateInfo.asset && (
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                                {updateInfo.asset && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    onClick={() => void downloadAvailableUpdate()}
+                                  >
+                                    <Download size={14} />
+                                    下载新版（{updateInfo.asset.name} ·{' '}
+                                    {formatBytes(updateInfo.asset.size)}）
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  className="btn btn-primary"
-                                  onClick={() => void downloadAvailableUpdate()}
+                                  className="btn"
+                                  onClick={() =>
+                                    void window.pulseNote.openExternal(
+                                      updateInfo.htmlUrl || GITHUB_RELEASES_URL
+                                    )
+                                  }
                                 >
-                                  <Download size={14} />
-                                  下载新版（{updateInfo.asset.name} ·{' '}
-                                  {formatBytes(updateInfo.asset.size)}）
+                                  <ExternalLink size={13} /> 在浏览器打开 Release
                                 </button>
+                              </div>
+                              {!updateInfo.asset && (
+                                <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                                  当前系统的安装包正在云端构建上传中，请稍后重新点击「检查更新」或前往 Release 页面查看。
+                                </div>
                               )}
-                              <button
-                                type="button"
-                                className="btn"
-                                onClick={() =>
-                                  void window.pulseNote.openExternal(
-                                    updateInfo.htmlUrl || GITHUB_RELEASES_URL
-                                  )
-                                }
-                              >
-                                <ExternalLink size={13} /> 在浏览器打开 Release
-                              </button>
                             </div>
                           )}
                         </>

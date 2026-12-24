@@ -71,7 +71,7 @@ npm run dist:all
    npm version patch && git push origin main --tags
    ```
    （小版本升级可用 `npm version minor`，大版本升级可用 `npm version major`。）
-2. **云端自动打包发布**：推送 `v*` 标签后，GitHub Actions 会在 Windows 与 macOS Runner 上并行测试、打包并自动发布到 [GitHub Releases](https://github.com/shanglixiang/PulseNote/releases)，附上 `.exe` 和 `.dmg` 安装包及自动生成的更新日志。
+2. **云端分平台即时打包发布**：推送 `v*` 标签后，GitHub Actions 会在 Windows 与 macOS Runner 上并行测试打包；**任意平台编译完成后即刻上传到同一个 [GitHub Releases](https://github.com/shanglixiang/PulseNote/releases)**，互不阻塞（Windows 通常约 1 分钟先上线，macOS 编译完成后自动补传 `.dmg`）。
 3. **客户端自动检测与更新**：
    - 客户端启动时默认静默检查最新 Release（可在「设置 → 关于与更新」中开关或手动点击「检查更新」，支持配置国内下载镜像前缀）；
    - 发现新版本后支持应用内实时进度条下载：Windows 端下载完成后一键拉起安装并退出旧版自动覆盖升级；macOS 端下载完成后自动打开 `.dmg` 镜像拖入覆盖，用户数据完整保留。
