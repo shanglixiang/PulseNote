@@ -89,9 +89,11 @@ fn toggle_tray_popover(app: &AppHandle, icon_rect: Rect) {
 
     let builder = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("index.html#tray".into()))
         .title("轻笺速记")
-        .inner_size(376.0, 500.0)
+        .inner_size(400.0, 524.0)
         .resizable(false)
         .decorations(false)
+        .transparent(true)
+        .shadow(false)
         .always_on_top(true)
         .skip_taskbar(!cfg!(target_os = "macos"))
         .visible(false);
@@ -113,11 +115,11 @@ fn position_tray_window(app: &AppHandle, win: &tauri::WebviewWindow, icon_rect: 
     let scale = win.scale_factor().unwrap_or(1.0);
     let pos = icon_rect.position.to_logical::<f64>(scale);
     let size = icon_rect.size.to_logical::<f64>(scale);
-    let win_w = 376.0;
-    let win_h = 500.0;
+    let win_w = 400.0;
+    let win_h = 524.0;
 
     let mut x = pos.x + size.width / 2.0 - win_w / 2.0;
-    let mut y = pos.y + size.height + 6.0;
+    let mut y = pos.y + size.height - 2.0;
 
     if let Ok(Some(monitor)) = app.primary_monitor() {
         let m_scale = monitor.scale_factor();
@@ -129,11 +131,11 @@ fn position_tray_window(app: &AppHandle, win: &tauri::WebviewWindow, icon_rect: 
 
         #[cfg(target_os = "windows")]
         if pos.y > wa_y + wa_h / 2.0 {
-            y = pos.y - win_h - 8.0;
+            y = pos.y - win_h + 8.0;
         }
 
-        x = x.clamp(wa_x + 8.0, (wa_x + wa_w - win_w - 8.0).max(wa_x + 8.0));
-        y = y.clamp(wa_y + 8.0, (wa_y + wa_h - win_h - 8.0).max(wa_y + 8.0));
+        x = x.clamp(wa_x - 4.0, (wa_x + wa_w - win_w + 4.0).max(wa_x - 4.0));
+        y = y.clamp(wa_y - 2.0, (wa_y + wa_h - win_h + 8.0).max(wa_y - 2.0));
     }
 
     let _ = win.set_position(LogicalPosition::new(x, y));

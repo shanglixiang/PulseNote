@@ -1,12 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Check, ExternalLink, Plus, Power, RefreshCw } from 'lucide-react';
 import { PRIORITY_META, PriorityLevel, TaskScope } from '../shared/types';
 import { dayKey, isBeforeToday } from '../shared/dateHelpers';
+import { hexToRgba, resolveTodoTintColor } from '../shared/tint';
 import { useApp } from '../store/AppContext';
 
 export const TrayPopoverApp: React.FC = () => {
   const {
     activeTodos,
+    activeTags,
     yesterdayUnfinishedTodos,
     addTodo,
     toggleTodoCompletion,
@@ -14,6 +16,15 @@ export const TrayPopoverApp: React.FC = () => {
     triggerWebDAVSync,
     settings
   } = useApp();
+
+  useEffect(() => {
+    document.documentElement.classList.add('transparent-mode');
+    document.body.classList.add('transparent-mode');
+    return () => {
+      document.documentElement.classList.remove('transparent-mode');
+      document.body.classList.remove('transparent-mode');
+    };
+  }, []);
 
   const [title, setTitle] = useState('');
   const [scope, setScope] = useState<TaskScope>('daily');
@@ -43,35 +54,28 @@ export const TrayPopoverApp: React.FC = () => {
   };
 
   return (
-    <div className="tray-shell">
-      <div
-        style={{
-          padding: '12px 14px',
-          borderBottom: '1px solid var(--border)',
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between'
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <div className="brand-logo" style={{ width: 24, height: 24, fontSize: 12, borderRadius: 7 }}>
-            轻
-          </div>
-          <div>
-            <div style={{ fontWeight: 700, fontSize: 13 }}>轻笺速记</div>
-            <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-              待处理 {pendingList.length} 项
+    <div className="tray-popover-wrap">
+      <div className="tray-shell">
+        <div className="tray-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 9 }}>
+            <div className="brand-logo" style={{ width: 26, height: 26, fontSize: 12.5, borderRadius: 8 }}>
+              轻
+            </div>
+            <div>
+              <div style={{ fontWeight: 700, fontSize: 13.5, lineHeight: 1.2 }}>轻笺速记</div>
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 1 }}>
+                待处理 {pendingList.length} 项
+              </div>
             </div>
           </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => void window.pulseNote.showMainWindow({ section: 'home' })}
+          >
+            <ExternalLink size={12} /> 主窗口
+          </button>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          onClick={() => void window.pulseNote.showMainWindow({ section: 'home' })}
-        >
-          <ExternalLink size={12} /> 主窗口
-        </button>
-      </div>
 
       {/* Quick input */}
       <form
@@ -144,48 +148,55 @@ export const TrayPopoverApp: React.FC = () => {
             今日待办已全部清空 🎉
           </div>
         ) : (
-          pendingList.map((item) => (
-            <div
-              key={item.id}
-              className="todo-row"
-              style={{ padding: '8px 10px' }}
-              onClick={() => void window.pulseNote.showMainWindow({ todoId: item.id })}
-            >
-              <button
-                type="button"
-                className="todo-check-btn"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleTodoCompletion(item.id);
-                }}
+          pendingList.map((item) => {
+            const tintHex = resolveTodoTintColor(item, activeTags, settings.todoRowTintMode);
+            const rowStyle: React.CSSProperties = {
+              padding: '8px 10px',
+              ...(tintHex
+                ? ({
+                    '--row-tint-bg-light': hexToRgba(tintHex, 0.1),
+                    '--row-tint-bg-light-hover': hexToRgba(tintHex, 0.16),
+                    '--row-tint-bg-dark': hexToRgba(tintHex, 0.17),
+                    '--row-tint-bg-dark-hover': hexToRgba(tintHex, 0.25),
+                    '--row-tint-border': hexToRgba(tintHex, 0.36)
+                  } as React.CSSProperties)
+                : {})
+            };
+            return (
+              <div
+                key={item.id}
+                className={`todo-row${tintHex ? ' tinted' : ''}`}
+                style={rowStyle}
+                onClick={() => void window.pulseNote.showMainWindow({ todoId: item.id })}
               >
-                <span
-                  className={`todo-check-circle${item.isCompleted ? ' checked' : ''}`}
-                  style={{ '--check-color': PRIORITY_META[item.priority].colorHex } as React.CSSProperties}
+                <button
+                  type="button"
+                  className="todo-check-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleTodoCompletion(item.id);
+                  }}
                 >
-                  {item.isCompleted && <Check size={10} strokeWidth={3} />}
-                </span>
-              </button>
-              <div className="todo-body">
-                <div className="todo-title" style={{ fontSize: 12.5 }}>
-                  {item.title}
+                  <span
+                    className={`todo-check-circle${item.isCompleted ? ' checked' : ''}`}
+                    style={{ '--check-color': PRIORITY_META[item.priority].colorHex } as React.CSSProperties}
+                  >
+                    {item.isCompleted && <Check size={10} strokeWidth={3} />}
+                  </span>
+                </button>
+                <div className="todo-body">
+                  <div className="todo-title" style={{ fontSize: 12.5 }}>
+                    {item.title}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))
+            );
+          })
         )}
       </div>
 
       {/* Footer */}
-      <div
-        style={{
-          padding: '8px 12px',
-          borderTop: '1px solid var(--border)',
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center'
-        }}
-      >
+      <div className="tray-footer">
         {settings.webDAVEnabled ? (
           <button
             type="button"
@@ -205,6 +216,7 @@ export const TrayPopoverApp: React.FC = () => {
         >
           <Power size={12} /> 退出
         </button>
+      </div>
       </div>
     </div>
   );

@@ -7,6 +7,7 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
   const [payload, setPayload] = useState<ReminderAlertPayload | null>(null);
 
   useEffect(() => {
+    document.documentElement.classList.add('transparent-mode');
     document.body.classList.add('transparent-mode');
     // Match system theme for HUD card
     const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -15,7 +16,10 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
     void window.pulseNote.getPendingAlert(alertId).then((data) => {
       setPayload(data);
     });
-    return () => document.body.classList.remove('transparent-mode');
+    return () => {
+      document.documentElement.classList.remove('transparent-mode');
+      document.body.classList.remove('transparent-mode');
+    };
   }, [alertId]);
 
   if (!payload) return null;
