@@ -1,0 +1,89 @@
+{
+  "name": "pulsenote",
+  "productName": "PulseNote",
+  "version": "1.0.0",
+  "description": "轻笺 PulseNote - 跨平台日周工作待办、周总结、日历回顾与智能提醒笔记软件",
+  "author": "PulseNote",
+  "license": "MIT",
+  "main": "dist-electron/electron/main.js",
+  "scripts": {
+    "dev:web": "vite",
+    "build:web": "vite build",
+    "build:electron": "tsc -p tsconfig.electron.json",
+    "build": "npm run build:web && npm run build:electron",
+    "test": "tsx --test tests/core.test.ts",
+    "dist:win": "npm run build && electron-builder --win nsis --x64",
+    "dist:win:from-mac": "npm run build && electron-builder --win nsis --x64 -c.win.signAndEditExecutable=false",
+    "dist:mac": "npm run build && electron-builder --mac dmg --arm64",
+    "dist:all": "npm run build && electron-builder --win nsis --x64 --mac dmg --arm64"
+  },
+  "dependencies": {
+    "lucide-react": "^0.469.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5"
+  },
+  "build": {
+    "appId": "com.pulsenote.desktop",
+    "productName": "PulseNote",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist-web/**/*",
+      "dist-electron/**/*",
+      "build/tray*.png",
+      "build/icon.png",
+      "build/icon.ico",
+      "package.json"
+    ],
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "artifactName": "${productName}-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "轻笺 PulseNote",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerLanguages": ["zh_CN", "en_US"],
+      "language": "2052"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.productivity",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64"]
+        }
+      ],
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "identity": null
+    },
+    "dmg": {
+      "title": "PulseNote"
+    }
+  }
+}

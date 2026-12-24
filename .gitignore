@@ -1,0 +1,15 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-web/
+dist-electron/
+*.exe
+*.dmg
+*.app/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Local runtime secrets or exports
+*.local.json

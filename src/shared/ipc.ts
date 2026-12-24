@@ -1,0 +1,65 @@
+import { AppSettings, ReminderAlertPayload, TodoItem, WorkNote, WorkspaceSnapshot } from './types';
+import { TyporaImportResult } from './typoraParser';
+
+export type AlertAction =
+  | { alertId: string; kind: 'completeTodo'; todoId: string }
+  | { alertId: string; kind: 'snoozeTodo'; todoId: string; minutes: number }
+  | { alertId: string; kind: 'snoozeTodoTomorrow'; todoId: string }
+  | { alertId: string; kind: 'carryOverYesterday' }
+  | { alertId: string; kind: 'openMain'; section?: string; todoId?: string }
+  | { alertId: string; kind: 'generateWeeklySummary' }
+  | { alertId: string; kind: 'dismiss' };
+
+export interface WorkspaceLoadResponse {
+  snapshot: WorkspaceSnapshot | null;
+  settings: AppSettings;
+  activeDataPath: string;
+  defaultDataPath: string;
+  isFirstRun: boolean;
+}
+
+export interface PulseNoteAPI {
+  platform: string;
+  loadWorkspace(): Promise<WorkspaceLoadResponse>;
+  saveWorkspace(snapshot: WorkspaceSnapshot): Promise<{ ok: boolean; error?: string }>;
+  saveSettings(settings: AppSettings): Promise<{ ok: boolean; activeDataPath: string; error?: string }>;
+  revealDataFolder(): Promise<void>;
+  pickFolder(title?: string): Promise<string | null>;
+  pickFiles(options?: { title?: string; extensions?: string[]; multi?: boolean }): Promise<string[]>;
+  openExternal(url: string): Promise<void>;
+
+  importTyporaPaths(paths: string[]): Promise<TyporaImportResult>;
+  exportTyporaWeek(payload: {
+    weekKey: string;
+    todos: TodoItem[];
+    summaryNote?: WorkNote;
+    targetFolder?: string;
+  }): Promise<{ ok: boolean; folder?: string; files?: string[]; error?: string }>;
+  exportAllMarkdown(payload: {
+    snapshot: WorkspaceSnapshot;
+    targetFolder?: string;
+  }): Promise<{ ok: boolean; folder?: string; count?: number; error?: string }>;
+
+  webdavTest(settings: AppSettings): Promise<{ ok: boolean; message: string }>;
+  webdavSync(payload: {
+    snapshot: WorkspaceSnapshot;
+    settings: AppSettings;
+  }): Promise<{ ok: boolean; merged?: WorkspaceSnapshot; message: string }>;
+
+  showNotification(payload: { title: string; body: string; sound?: boolean }): Promise<void>;
+  showFloatingAlert(payload: ReminderAlertPayload): Promise<void>;
+  dismissFloatingAlert(id: string): Promise<void>;
+  getPendingAlert(id: string): Promise<ReminderAlertPayload | null>;
+  sendAlertAction(action: AlertAction): Promise<void>;
+  onAlertAction(cb: (action: AlertAction) => void): () => void;
+
+  updateTrayBadge(payload: { count: number; showCount: boolean }): Promise<void>;
+  broadcastState(payload: { snapshot: WorkspaceSnapshot; settings: AppSettings }): Promise<void>;
+  onStateBroadcast(cb: (payload: { snapshot: WorkspaceSnapshot; settings: AppSettings }) => void): () => void;
+  showMainWindow(payload?: { section?: string; todoId?: string }): Promise<void>;
+  onNavigateMain(cb: (payload: { section?: string; todoId?: string }) => void): () => void;
+  onTriggerMorningBriefing(cb: () => void): () => void;
+  hideTrayWindow(): Promise<void>;
+  setLaunchAtLogin(enabled: boolean): Promise<boolean>;
+  quitApp(): Promise<void>;
+}
