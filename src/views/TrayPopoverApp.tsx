@@ -158,7 +158,8 @@ export const TrayPopoverApp: React.FC = () => {
                     '--row-tint-bg-light-hover': hexToRgba(tintHex, 0.16),
                     '--row-tint-bg-dark': hexToRgba(tintHex, 0.17),
                     '--row-tint-bg-dark-hover': hexToRgba(tintHex, 0.25),
-                    '--row-tint-border': hexToRgba(tintHex, 0.36)
+                    '--row-tint-border': hexToRgba(tintHex, 0.36),
+                    '--row-tint-stripe': tintHex
                   } as React.CSSProperties)
                 : {})
             };

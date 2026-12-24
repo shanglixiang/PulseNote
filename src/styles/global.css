@@ -623,14 +623,14 @@ button {
 /* Tag / priority colored card background */
 .todo-row.tinted {
   background: var(--row-tint-bg-light);
-  border-color: var(--row-tint-border);
-  border-left: 3.5px solid var(--row-tint-stripe);
+  border-color: var(--row-tint-border, var(--border));
+  border-left: 3.5px solid var(--row-tint-stripe, var(--accent));
   padding-left: 10px;
 }
 
 .todo-row.tinted:hover {
   background: var(--row-tint-bg-light-hover);
-  border-color: var(--row-tint-stripe);
+  border-color: var(--row-tint-stripe, var(--accent));
 }
 
 :root[data-theme='dark'] .todo-row.tinted {
