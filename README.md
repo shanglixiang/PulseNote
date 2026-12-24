@@ -17,34 +17,33 @@
 
 ## 开发与本地构建
 
-前置要求：Node.js 20+
+基于 **Tauri v2（Rust + 系统原生 WebView）** + **React + Vite** 构建，免内置 Chromium，双端安装包仅约 **5–10 MB**、内存占用极低，同时 100% 兼容原有数据目录。
+
+前置要求：Node.js 20+、Rust 工具链（macOS 可直接 `brew install rust`）
 
 ```bash
-# 安装依赖
+# 安装前端依赖
 npm install
+
+# 本地热更新开发
+npm run dev
 
 # 运行单元测试
 npm test
 
-# 构建前端与 Electron 主进程
+# 构建前端静态资源
 npm run build
-
-# 打包 Windows 安装程序 (.exe)
-npm run dist:win
-
-# 在 macOS 上直接免 Wine 跨平台打包 Windows 安装程序 (.exe)
-npm run dist:win:from-mac
 
 # 打包 macOS 安装镜像 (.dmg)
 npm run dist:mac
 
-# 同时打包 Windows .exe 与 macOS .dmg
-npm run dist:all
+# 打包 Windows 安装程序 (.exe)
+npm run dist:win
 ```
 
-打包产物位于 `dist/` 目录：
-- Windows：`dist/PulseNote-Setup-1.0.0.exe`
-- macOS：`dist/PulseNote-1.0.0-arm64.dmg`
+打包产物位于 `src-tauri/target/release/bundle/` 目录：
+- macOS：`src-tauri/target/release/bundle/dmg/PulseNote_<version>_aarch64.dmg`
+- Windows：`src-tauri/target/release/bundle/nsis/PulseNote_<version>_x64-setup.exe`
 
 ## 数据存储与兼容性
 

@@ -1,0 +1,672 @@
+mod storage;
+mod updater;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use tauri::image::Image;
+#[cfg(target_os = "macos")]
+use tauri::menu::{PredefinedMenuItem, SubmenuBuilder};
+use tauri::menu::{MenuBuilder, MenuItemBuilder};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, State, WebviewUrl,
+    WebviewWindowBuilder, WindowEvent,
+};
+use tauri_plugin_autostart::ManagerExt;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
+use tauri_plugin_opener::OpenerExt;
+
+#[cfg(target_os = "macos")]
+const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/trayTemplate@2x.png");
+#[cfg(not(target_os = "macos"))]
+const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-light.png");
+
+pub struct AppLifecycleState {
+    pub is_quitting: AtomicBool,
+    pub pending_alerts: Mutex<HashMap<String, Value>>,
+    pub alert_order: Mutex<Vec<String>>,
+}
+
+impl Default for AppLifecycleState {
+    fn default() -> Self {
+        Self {
+            is_quitting: AtomicBool::new(false),
+            pending_alerts: Mutex::new(HashMap::new()),
+            alert_order: Mutex::new(Vec::new()),
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NavigatePayload {
+    pub section: Option<String>,
+    pub todo_id: Option<String>,
+}
+
+fn alert_window_label(alert_id: &str) -> String {
+    let clean: String = alert_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("alert-{clean}")
+}
+
+fn show_or_focus_main(app: &AppHandle, navigate: Option<NavigatePayload>) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if let Some(nav) = navigate {
+            if nav.section.is_some() || nav.todo_id.is_some() {
+                let _ = win.emit("window:navigateMain", nav);
+            }
+        }
+    }
+}
+
+fn toggle_tray_popover(app: &AppHandle, icon_rect: Rect) {
+    if let Some(win) = app.get_webview_window("tray") {
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+            return;
+        }
+        position_tray_window(app, &win, icon_rect);
+        let _ = win.show();
+        let _ = win.set_focus();
+        return;
+    }
+
+    let builder = WebviewWindowBuilder::new(app, "tray", WebviewUrl::App("index.html#/tray".into()))
+        .title("轻笺速记")
+        .inner_size(376.0, 500.0)
+        .resizable(false)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(!cfg!(target_os = "macos"))
+        .visible(false);
+
+    if let Ok(win) = builder.build() {
+        let win_clone = win.clone();
+        win.on_window_event(move |event| {
+            if let WindowEvent::Focused(false) = event {
+                let _ = win_clone.hide();
+            }
+        });
+        position_tray_window(app, &win, icon_rect);
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
+
+fn position_tray_window(app: &AppHandle, win: &tauri::WebviewWindow, icon_rect: Rect) {
+    let scale = win.scale_factor().unwrap_or(1.0);
+    let pos = icon_rect.position.to_logical::<f64>(scale);
+    let size = icon_rect.size.to_logical::<f64>(scale);
+    let win_w = 376.0;
+    let win_h = 500.0;
+
+    let mut x = pos.x + size.width / 2.0 - win_w / 2.0;
+    let mut y = pos.y + size.height + 6.0;
+
+    if let Ok(Some(monitor)) = app.primary_monitor() {
+        let m_scale = monitor.scale_factor();
+        let wa = monitor.work_area();
+        let wa_x = wa.position.x as f64 / m_scale;
+        let wa_y = wa.position.y as f64 / m_scale;
+        let wa_w = wa.size.width as f64 / m_scale;
+        let wa_h = wa.size.height as f64 / m_scale;
+
+        #[cfg(target_os = "windows")]
+        if pos.y > wa_y + wa_h / 2.0 {
+            y = pos.y - win_h - 8.0;
+        }
+
+        x = x.clamp(wa_x + 8.0, (wa_x + wa_w - win_w - 8.0).max(wa_x + 8.0));
+        y = y.clamp(wa_y + 8.0, (wa_y + wa_h - win_h - 8.0).max(wa_y + 8.0));
+    }
+
+    let _ = win.set_position(LogicalPosition::new(x, y));
+}
+
+fn reposition_alert_windows(app: &AppHandle, state: &AppLifecycleState) {
+    let order = match state.alert_order.lock() {
+        Ok(g) => g.clone(),
+        Err(_) => return,
+    };
+
+    let (wa_x, wa_y, wa_w) = if let Ok(Some(monitor)) = app.primary_monitor() {
+        let scale = monitor.scale_factor();
+        let wa = monitor.work_area();
+        (
+            wa.position.x as f64 / scale,
+            wa.position.y as f64 / scale,
+            wa.size.width as f64 / scale,
+        )
+    } else {
+        (0.0, 28.0, 1440.0)
+    };
+
+    let mut offset_y = wa_y + 18.0;
+    for id in order {
+        let label = alert_window_label(&id);
+        if let Some(win) = app.get_webview_window(&label) {
+            let scale = win.scale_factor().unwrap_or(1.0);
+            let size = win
+                .outer_size()
+                .map(|s| LogicalSize::new(s.width as f64 / scale, s.height as f64 / scale))
+                .unwrap_or(LogicalSize::new(416.0, 235.0));
+            let x = (wa_x + wa_w - size.width - 18.0).max(wa_x + 12.0);
+            let _ = win.set_position(LogicalPosition::new(x, offset_y));
+            offset_y += size.height + 10.0;
+        }
+    }
+}
+
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+fn reveal_data_folder(app: AppHandle, custom_folder: Option<String>) -> Result<(), String> {
+    let dir = storage::active_data_dir(&app, custom_folder.as_deref())?;
+    app.opener()
+        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .map_err(|e| format!("打开文件夹失败: {e}"))
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return Err("仅允许打开 http/https 链接".to_string());
+    }
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| format!("打开链接失败: {e}"))
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle, title: Option<String>) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(t) = title {
+        builder = builder.set_title(t);
+    }
+    builder.pick_folder(move |fp| {
+        let path = fp
+            .and_then(|p| p.into_path().ok())
+            .map(|p| p.to_string_lossy().to_string());
+        let _ = tx.send(path);
+    });
+    rx.await.ok().flatten()
+}
+
+#[tauri::command]
+async fn pick_files(
+    app: AppHandle,
+    title: Option<String>,
+    extensions: Option<Vec<String>>,
+    multi: Option<bool>,
+) -> Vec<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file();
+    if let Some(t) = title {
+        builder = builder.set_title(t);
+    }
+    if let Some(exts) = extensions {
+        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        builder = builder.add_filter("Markdown 文件", &refs);
+    }
+    if multi.unwrap_or(true) {
+        builder.pick_files(move |fps| {
+            let paths = fps
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|p| p.into_path().ok())
+                .map(|p| p.to_string_lossy().to_string())
+                .collect();
+            let _ = tx.send(paths);
+        });
+    } else {
+        builder.pick_file(move |fp| {
+            let paths = fp
+                .and_then(|p| p.into_path().ok())
+                .map(|p| vec![p.to_string_lossy().to_string()])
+                .unwrap_or_default();
+            let _ = tx.send(paths);
+        });
+    }
+    rx.await.unwrap_or_default()
+}
+
+#[tauri::command]
+fn show_system_notification(app: AppHandle, title: String, body: String) {
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+#[tauri::command]
+fn show_floating_alert(
+    app: AppHandle,
+    state: State<'_, AppLifecycleState>,
+    payload: Value,
+) -> Result<(), String> {
+    let id = payload
+        .get("id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "缺少 alert id".to_string())?
+        .to_string();
+
+    let kind = payload.get("type").and_then(|v| v.as_str()).unwrap_or("todo");
+    let height = match kind {
+        "morningBriefing" => 305.0,
+        "weeklySummaryPrompt" => 235.0,
+        _ => 230.0,
+    };
+
+    if let Ok(mut map) = state.pending_alerts.lock() {
+        map.insert(id.clone(), payload);
+    }
+    if let Ok(mut order) = state.alert_order.lock() {
+        if !order.contains(&id) {
+            order.push(id.clone());
+        }
+    }
+
+    let label = alert_window_label(&id);
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        reposition_alert_windows(&app, &state);
+        return Ok(());
+    }
+
+    let url = format!("index.html#/alert/{}", id);
+    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title("轻笺提醒")
+        .inner_size(416.0, height)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .resizable(false)
+        .always_on_top(true)
+        .skip_taskbar(!cfg!(target_os = "macos"))
+        .visible_on_all_workspaces(true)
+        .focused(false)
+        .visible(true)
+        .build()
+        .map_err(|e| format!("创建强提醒弹窗失败: {e}"))?;
+
+    let app_clone = app.clone();
+    let id_clone = id.clone();
+    win.on_window_event(move |event| {
+        if let WindowEvent::Destroyed = event {
+            let st = app_clone.state::<AppLifecycleState>();
+            if let Ok(mut map) = st.pending_alerts.lock() {
+                map.remove(&id_clone);
+            }
+            if let Ok(mut order) = st.alert_order.lock() {
+                order.retain(|x| x != &id_clone);
+            }
+            reposition_alert_windows(&app_clone, &st);
+        }
+    });
+
+    reposition_alert_windows(&app, &state);
+    Ok(())
+}
+
+#[tauri::command]
+fn dismiss_floating_alert(
+    app: AppHandle,
+    state: State<'_, AppLifecycleState>,
+    alert_id: String,
+) {
+    let label = alert_window_label(&alert_id);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.close();
+    }
+    if let Ok(mut map) = state.pending_alerts.lock() {
+        map.remove(&alert_id);
+    }
+    if let Ok(mut order) = state.alert_order.lock() {
+        order.retain(|x| x != &alert_id);
+    }
+    reposition_alert_windows(&app, &state);
+}
+
+#[tauri::command]
+fn get_pending_alert(state: State<'_, AppLifecycleState>, alert_id: String) -> Option<Value> {
+    state
+        .pending_alerts
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&alert_id).cloned())
+}
+
+#[tauri::command]
+fn send_alert_action(
+    app: AppHandle,
+    state: State<'_, AppLifecycleState>,
+    action: Value,
+) {
+    if let Some(alert_id) = action.get("alertId").and_then(|v| v.as_str()) {
+        dismiss_floating_alert(app.clone(), state, alert_id.to_string());
+    }
+
+    if action.get("kind").and_then(|v| v.as_str()) == Some("openMain") {
+        let nav = NavigatePayload {
+            section: action
+                .get("section")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+            todo_id: action
+                .get("todoId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
+        };
+        show_or_focus_main(&app, Some(nav));
+        return;
+    }
+
+    if let Some(main_win) = app.get_webview_window("main") {
+        let _ = main_win.emit("alert:actionFromHud", action);
+    }
+}
+
+#[tauri::command]
+fn update_tray_badge(app: AppHandle, count: u32, show_count: bool) {
+    if let Some(tray) = app.tray_by_id("main-tray") {
+        #[cfg(target_os = "macos")]
+        {
+            let title = if show_count && count > 0 {
+                format!(" {count}")
+            } else {
+                String::new()
+            };
+            let _ = tray.set_title(Some(title));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = show_count;
+
+        let tip = if count > 0 {
+            format!("轻笺 PulseNote · 今日还有 {count} 项待办")
+        } else {
+            "轻笺 PulseNote · 今日待办已清空".to_string()
+        };
+        let _ = tray.set_tooltip(Some(tip));
+    }
+}
+
+#[tauri::command]
+fn broadcast_state_update(app: AppHandle, sender_label: String, payload: Value) {
+    for target in ["main", "tray"] {
+        if target == sender_label {
+            continue;
+        }
+        if let Some(win) = app.get_webview_window(target) {
+            let _ = win.emit("sync:stateUpdate", payload.clone());
+        }
+    }
+}
+
+#[tauri::command]
+fn show_main_window(app: AppHandle, navigate: Option<NavigatePayload>) {
+    if let Some(tray) = app.get_webview_window("tray") {
+        let _ = tray.hide();
+    }
+    show_or_focus_main(&app, navigate);
+}
+
+#[tauri::command]
+fn hide_tray_window(app: AppHandle) {
+    if let Some(tray) = app.get_webview_window("tray") {
+        let _ = tray.hide();
+    }
+}
+
+#[tauri::command]
+fn set_launch_at_login(app: AppHandle, enabled: bool) -> bool {
+    let autostart = app.autolaunch();
+    let res = if enabled {
+        autostart.enable()
+    } else {
+        autostart.disable()
+    };
+    if res.is_err() {
+        return false;
+    }
+    autostart.is_enabled().unwrap_or(enabled)
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle, state: State<'_, AppLifecycleState>) {
+    state.is_quitting.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+#[cfg(target_os = "macos")]
+fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
+    let check_updates = MenuItemBuilder::with_id("menu_check_updates", "检查更新...").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("menu_quit", "退出轻笺")
+        .accelerator("Cmd+Q")
+        .build(app)?;
+    let open_main = MenuItemBuilder::with_id("menu_open_main", "打开主窗口")
+        .accelerator("Cmd+1")
+        .build(app)?;
+
+    let app_sub = SubmenuBuilder::new(app, "轻笺 PulseNote")
+        .item(&PredefinedMenuItem::about(app, Some("关于轻笺 PulseNote"), None)?)
+        .item(&check_updates)
+        .separator()
+        .item(&PredefinedMenuItem::services(app, Some("服务"))?)
+        .separator()
+        .item(&PredefinedMenuItem::hide(app, Some("隐藏轻笺"))?)
+        .item(&PredefinedMenuItem::hide_others(app, Some("隐藏其他"))?)
+        .item(&PredefinedMenuItem::show_all(app, Some("全部显示"))?)
+        .separator()
+        .item(&quit_item)
+        .build()?;
+
+    let file_sub = SubmenuBuilder::new(app, "文件")
+        .item(&open_main)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .build()?;
+
+    let edit_sub = SubmenuBuilder::new(app, "编辑")
+        .item(&PredefinedMenuItem::undo(app, Some("撤销"))?)
+        .item(&PredefinedMenuItem::redo(app, Some("重做"))?)
+        .separator()
+        .item(&PredefinedMenuItem::cut(app, Some("剪切"))?)
+        .item(&PredefinedMenuItem::copy(app, Some("复制"))?)
+        .item(&PredefinedMenuItem::paste(app, Some("粘贴"))?)
+        .item(&PredefinedMenuItem::select_all(app, Some("全选"))?)
+        .build()?;
+
+    let view_sub = SubmenuBuilder::new(app, "视图")
+        .item(&PredefinedMenuItem::fullscreen(app, Some("进入全屏幕"))?)
+        .build()?;
+
+    let window_sub = SubmenuBuilder::new(app, "窗口")
+        .item(&PredefinedMenuItem::minimize(app, Some("最小化"))?)
+        .item(&PredefinedMenuItem::maximize(app, Some("缩放"))?)
+        .separator()
+        .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
+        .build()?;
+
+    let menu = MenuBuilder::new(app)
+        .items(&[&app_sub, &file_sub, &edit_sub, &view_sub, &window_sub])
+        .build()?;
+
+    app.set_menu(menu)?;
+    app.on_menu_event(|app_handle, event| match event.id().as_ref() {
+        "menu_open_main" => show_or_focus_main(app_handle, None),
+        "menu_check_updates" => {
+            show_or_focus_main(app_handle, None);
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.emit("app:openUpdateCheck", ());
+            }
+        }
+        "menu_quit" => {
+            let st = app_handle.state::<AppLifecycleState>();
+            st.is_quitting.store(true, Ordering::SeqCst);
+            app_handle.exit(0);
+        }
+        _ => {}
+    });
+
+    Ok(())
+}
+
+fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let open_main = MenuItemBuilder::with_id("tray_open_main", "打开轻笺主窗口").build(app)?;
+    let morning = MenuItemBuilder::with_id("tray_morning", "立即预览早间待办简报").build(app)?;
+    let updates = MenuItemBuilder::with_id("tray_check_updates", "检查新版本更新...").build(app)?;
+    let quit = MenuItemBuilder::with_id("tray_quit", "退出轻笺").build(app)?;
+
+    let tray_menu = MenuBuilder::new(app)
+        .items(&[&open_main, &morning, &updates])
+        .separator()
+        .item(&quit)
+        .build()?;
+
+    let icon = Image::from_bytes(TRAY_ICON_BYTES)?;
+    let builder = TrayIconBuilder::with_id("main-tray");
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(icon);
+
+    let builder = builder
+        .tooltip("轻笺 PulseNote · 点击速记与查看今日待办")
+        .menu(&tray_menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app_handle, event| match event.id().as_ref() {
+            "tray_open_main" => show_or_focus_main(app_handle, None),
+            "tray_morning" => {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.emit("app:triggerMorningBriefing", ());
+                }
+            }
+            "tray_check_updates" => {
+                show_or_focus_main(app_handle, None);
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.emit("app:openUpdateCheck", ());
+                }
+            }
+            "tray_quit" => {
+                let st = app_handle.state::<AppLifecycleState>();
+                st.is_quitting.store(true, Ordering::SeqCst);
+                app_handle.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                rect,
+                ..
+            } = event
+            {
+                toggle_tray_popover(tray.app_handle(), rect);
+            }
+        });
+
+    builder.build(app)?;
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let app = tauri::Builder::default()
+        .manage(AppLifecycleState::default())
+        .manage(storage::StorageState::default())
+        .manage(updater::UpdaterState::default())
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_or_focus_main(app, None);
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![]),
+        ))
+        .setup(|app| {
+            let handle = app.handle();
+
+            #[cfg(target_os = "macos")]
+            {
+                let _ = setup_macos_menu(handle);
+            }
+
+            let _ = setup_tray(handle);
+
+            // Hide main window to tray instead of quitting unless user explicitly chose Quit
+            if let Some(main_win) = app.get_webview_window("main") {
+                let app_handle = handle.clone();
+                let win_clone = main_win.clone();
+                main_win.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        let st = app_handle.state::<AppLifecycleState>();
+                        if !st.is_quitting.load(Ordering::SeqCst) {
+                            api.prevent_close();
+                            let _ = win_clone.hide();
+                        }
+                    }
+                });
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            storage::load_raw_workspace,
+            storage::save_workspace_json,
+            storage::save_settings_json,
+            storage::read_markdown_files,
+            storage::write_text_files,
+            storage::webdav_request,
+            updater::fetch_latest_github_release,
+            updater::download_update_file,
+            updater::cancel_update_download,
+            updater::install_downloaded_update,
+            get_app_version,
+            reveal_data_folder,
+            open_external_url,
+            pick_folder,
+            pick_files,
+            show_system_notification,
+            show_floating_alert,
+            dismiss_floating_alert,
+            get_pending_alert,
+            send_alert_action,
+            update_tray_badge,
+            broadcast_state_update,
+            show_main_window,
+            hide_tray_window,
+            set_launch_at_login,
+            quit_app,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building PulseNote Tauri application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            show_or_focus_main(app_handle, None);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
+}

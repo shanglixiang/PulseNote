@@ -1,0 +1,621 @@
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { AlertAction, PulseNoteAPI } from '../shared/ipc';
+import {
+  AppSettings,
+  TodoItem,
+  WorkNote,
+  WorkspaceSnapshot,
+  defaultSettings,
+  normalizeSettings,
+  normalizeWorkspaceSnapshot
+} from '../shared/types';
+import {
+  TyporaImportResult,
+  parseSingleTyporaMarkdown,
+  renderDailyMarkdown,
+  renderWeeklyTodosMarkdown
+} from '../shared/typoraParser';
+import { dayKey, weekKey } from '../shared/dateHelpers';
+import { mergeSnapshots } from '../shared/merge';
+import {
+  GITHUB_LATEST_RELEASE_API,
+  GITHUB_RELEASES_URL,
+  ReleaseAssetInfo,
+  UpdateCheckResult,
+  UpdateDownloadProgress,
+  applyMirrorPrefix,
+  compareSemver,
+  selectPlatformReleaseAsset
+} from '../shared/semver';
+
+function detectPlatform(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'darwin';
+  if (/Windows/i.test(ua)) return 'win32';
+  return 'linux';
+}
+
+function createTauriListener<T>(eventName: string, cb: (payload: T) => void): () => void {
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void listen<T>(eventName, (event) => {
+    if (!disposed) cb(event.payload);
+  }).then((fn) => {
+    if (disposed) {
+      fn();
+    } else {
+      unlisten = fn;
+    }
+  });
+  return () => {
+    disposed = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
+}
+
+function encodeBase64Utf8(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+function sanitizeFileName(name: string): string {
+  return name.replace(/[\\/:*?"<>|]/g, '_').trim() || '未命名便签';
+}
+
+function buildAllMarkdownFiles(snapshot: WorkspaceSnapshot): Array<{ relPath: string; content: string }> {
+  const files: Array<{ relPath: string; content: string }> = [];
+  const activeTodos = snapshot.todos.filter((t) => !t.isDeleted);
+  const activeNotes = snapshot.notes.filter((n) => !n.isDeleted);
+
+  const weeklyGroups = new Map<string, TodoItem[]>();
+  for (const t of activeTodos) {
+    if (t.scope !== 'weekly') continue;
+    const wk = weekKey(new Date(t.targetDate));
+    const arr = weeklyGroups.get(wk) ?? [];
+    arr.push(t);
+    weeklyGroups.set(wk, arr);
+  }
+  for (const [wk, list] of weeklyGroups.entries()) {
+    files.push({ relPath: `${wk}周待办.md`, content: renderWeeklyTodosMarkdown(wk, list) });
+  }
+
+  for (const note of activeNotes) {
+    if (note.kind === 'weeklySummary' && note.content.trim()) {
+      files.push({ relPath: `${note.dateKey}周总结.md`, content: note.content });
+    }
+  }
+
+  const dailyTodoMap = new Map<string, TodoItem[]>();
+  const dailyLogMap = new Map<string, WorkNote>();
+  const allDayKeys = new Set<string>();
+  for (const t of activeTodos) {
+    if (t.scope !== 'daily') continue;
+    const dk = dayKey(new Date(t.targetDate));
+    allDayKeys.add(dk);
+    const arr = dailyTodoMap.get(dk) ?? [];
+    arr.push(t);
+    dailyTodoMap.set(dk, arr);
+  }
+  for (const n of activeNotes) {
+    if (n.kind === 'dailyLog' && n.content.trim()) {
+      allDayKeys.add(n.dateKey);
+      dailyLogMap.set(n.dateKey, n);
+    }
+  }
+  for (const dk of allDayKeys) {
+    files.push({
+      relPath: `daily/${dk}日工作记录.md`,
+      content: renderDailyMarkdown(dk, dailyTodoMap.get(dk) ?? [], dailyLogMap.get(dk))
+    });
+  }
+
+  for (const note of activeNotes) {
+    if (note.kind === 'quickNote' && note.content.trim()) {
+      files.push({
+        relPath: `notes/${sanitizeFileName(note.title)}.md`,
+        content: note.content
+      });
+    }
+  }
+
+  return files;
+}
+
+interface HttpResponsePayload {
+  status: number;
+  body: string;
+  error?: string | null;
+}
+
+function buildWebDAVPaths(settings: AppSettings): {
+  baseUrl: string;
+  folderSegments: string[];
+  folderUrl: string;
+  fileUrl: string;
+} {
+  let baseUrl = settings.webDAVServerURL.trim();
+  if (!baseUrl) {
+    throw new Error('请先填写 WebDAV 服务器地址（坚果云默认 https://dav.jianguoyun.com/dav/）');
+  }
+  if (!baseUrl.endsWith('/')) baseUrl += '/';
+
+  const folderSegments = (settings.webDAVRemoteFolder || 'PulseNote')
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  let folderUrl = baseUrl;
+  for (const seg of folderSegments) {
+    folderUrl += `${encodeURIComponent(seg)}/`;
+  }
+  return { baseUrl, folderSegments, folderUrl, fileUrl: `${folderUrl}workspace.json` };
+}
+
+function friendlyHttpError(status: number, url: string): string {
+  if (status === 401 || status === 403) {
+    return '认证失败（401/403）：请检查账号与密码。若使用坚果云，请在坚果云网页版「安全选项 → 第三方应用管理」生成专用应用密码，切勿直接使用登录密码。';
+  }
+  if (status === 404) {
+    return `远端路径不存在（404）：${url}`;
+  }
+  if (status === 507) {
+    return '云端存储空间不足（507）';
+  }
+  return `WebDAV 请求失败（HTTP ${status}）`;
+}
+
+async function webdavFetch(
+  method: string,
+  url: string,
+  headers: Record<string, string>,
+  body?: string
+): Promise<HttpResponsePayload> {
+  const res = await invoke<HttpResponsePayload>('webdav_request', {
+    method,
+    url,
+    headers,
+    body: body ?? null
+  });
+  if (res.error) {
+    throw new Error(res.error);
+  }
+  return res;
+}
+
+async function ensureRemoteWebDAVFolder(
+  baseUrl: string,
+  folderSegments: string[],
+  headers: Record<string, string>
+): Promise<void> {
+  let current = baseUrl;
+  for (const seg of folderSegments) {
+    current += `${encodeURIComponent(seg)}/`;
+    const check = await webdavFetch('PROPFIND', current, { ...headers, Depth: '0' });
+    if ([200, 204, 207].includes(check.status)) continue;
+    if (check.status === 404 || check.status === 409) {
+      const mk = await webdavFetch('MKCOL', current, headers);
+      if (![200, 201, 204, 405].includes(mk.status)) {
+        throw new Error(`创建远端目录失败：${friendlyHttpError(mk.status, current)}`);
+      }
+    } else {
+      throw new Error(friendlyHttpError(check.status, current));
+    }
+  }
+}
+
+export function installTauriBridge(): void {
+  if (typeof window === 'undefined') return;
+  if (window.pulseNote) return;
+
+  let cachedSettings: AppSettings = defaultSettings();
+
+  const api: PulseNoteAPI = {
+    platform: detectPlatform(),
+
+    async loadWorkspace() {
+      const raw = await invoke<{
+        rawSnapshot: unknown;
+        rawSettings: unknown;
+        activeDataPath: string;
+        defaultDataPath: string;
+        isFirstRun: boolean;
+      }>('load_raw_workspace');
+      const settings = normalizeSettings(raw.rawSettings);
+      cachedSettings = settings;
+      const snapshot = raw.rawSnapshot ? normalizeWorkspaceSnapshot(raw.rawSnapshot) : null;
+      return {
+        snapshot,
+        settings,
+        activeDataPath: raw.activeDataPath,
+        defaultDataPath: raw.defaultDataPath,
+        isFirstRun: raw.isFirstRun
+      };
+    },
+
+    async saveWorkspace(snapshot) {
+      try {
+        await invoke('save_workspace_json', {
+          snapshot,
+          customFolder: cachedSettings.customStorageFolderPath || null
+        });
+        if (
+          cachedSettings.autoExportMarkdownMirror &&
+          cachedSettings.markdownMirrorFolderPath?.trim()
+        ) {
+          const files = buildAllMarkdownFiles(snapshot);
+          await invoke('write_text_files', {
+            baseDir: cachedSettings.markdownMirrorFolderPath.trim(),
+            files
+          });
+        }
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async saveSettings(settings) {
+      try {
+        cachedSettings = settings;
+        const activeDataPath = await invoke<string>('save_settings_json', {
+          settings,
+          customFolder: settings.customStorageFolderPath || null
+        });
+        return { ok: true, activeDataPath };
+      } catch (err) {
+        return {
+          ok: false,
+          activeDataPath: settings.customStorageFolderPath || '',
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    },
+
+    async revealDataFolder() {
+      await invoke('reveal_data_folder', {
+        customFolder: cachedSettings.customStorageFolderPath || null
+      });
+    },
+
+    pickFolder: (title) => invoke<string | null>('pick_folder', { title: title ?? null }),
+
+    pickFiles: (options) =>
+      invoke<string[]>('pick_files', {
+        title: options?.title ?? null,
+        extensions: options?.extensions ?? null,
+        multi: options?.multi ?? true
+      }),
+
+    openExternal: (url) => invoke<void>('open_external_url', { url }),
+
+    async importTyporaPaths(paths): Promise<TyporaImportResult> {
+      const entries = await invoke<Array<{ path: string; baseName: string; content: string }>>(
+        'read_markdown_files',
+        { paths }
+      );
+      const importedTodos: TodoItem[] = [];
+      const importedNotes: WorkNote[] = [];
+      const tagSet = new Set<string>();
+      let processedFiles = 0;
+      let skippedFiles = 0;
+
+      for (const entry of entries) {
+        try {
+          const parsed = parseSingleTyporaMarkdown(entry.baseName, entry.content);
+          if (parsed.matched) {
+            processedFiles += 1;
+            importedTodos.push(...parsed.todos);
+            importedNotes.push(...parsed.notes);
+            parsed.tags.forEach((t) => tagSet.add(t));
+          } else {
+            skippedFiles += 1;
+          }
+        } catch {
+          skippedFiles += 1;
+        }
+      }
+
+      return {
+        importedTodos,
+        importedNotes,
+        discoveredTags: [...tagSet],
+        processedFiles,
+        skippedFiles
+      };
+    },
+
+    async exportTyporaWeek(payload) {
+      try {
+        let folder = payload.targetFolder;
+        if (!folder) {
+          const picked = await api.pickFolder(
+            `选择导出 ${payload.weekKey} 周待办与总结的目录`
+          );
+          if (!picked) return { ok: false, error: '已取消导出' };
+          folder = picked;
+        }
+        const files: Array<{ relPath: string; content: string }> = [
+          {
+            relPath: `${payload.weekKey}周待办.md`,
+            content: renderWeeklyTodosMarkdown(payload.weekKey, payload.todos)
+          }
+        ];
+        if (payload.summaryNote && payload.summaryNote.content.trim().length > 0) {
+          files.push({
+            relPath: `${payload.weekKey}周总结.md`,
+            content: payload.summaryNote.content
+          });
+        }
+        const written = await invoke<string[]>('write_text_files', { baseDir: folder, files });
+        return { ok: true, folder, files: written };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async exportAllMarkdown(payload) {
+      try {
+        let folder = payload.targetFolder;
+        if (!folder) {
+          const picked = await api.pickFolder('选择全量 Markdown 导出目录');
+          if (!picked) return { ok: false, error: '已取消导出' };
+          folder = picked;
+        }
+        const files = buildAllMarkdownFiles(payload.snapshot);
+        const written = await invoke<string[]>('write_text_files', { baseDir: folder, files });
+        return { ok: true, folder, count: written.length };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async webdavTest(settings) {
+      try {
+        if (!settings.webDAVUsername.trim() || !settings.webDAVPassword.trim()) {
+          return { ok: false, message: '请先填写 WebDAV 用户名和应用密码' };
+        }
+        const { baseUrl, folderSegments, folderUrl } = buildWebDAVPaths(settings);
+        const headers = {
+          Authorization: `Basic ${encodeBase64Utf8(
+            `${settings.webDAVUsername.trim()}:${settings.webDAVPassword}`
+          )}`,
+          'User-Agent': 'PulseNote-Desktop/1.0'
+        };
+        const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' });
+        if (![200, 204, 207].includes(res.status)) {
+          return { ok: false, message: friendlyHttpError(res.status, baseUrl) };
+        }
+        await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers);
+        return { ok: true, message: `连接成功！远端目录已就绪：${folderUrl}` };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : `网络请求异常：${String(err)}`
+        };
+      }
+    },
+
+    async webdavSync({ snapshot: localSnapshot, settings }) {
+      try {
+        if (!settings.webDAVUsername.trim() || !settings.webDAVPassword.trim()) {
+          return { ok: false, message: '请先配置 WebDAV 账号与应用密码' };
+        }
+        const { baseUrl, folderSegments, fileUrl } = buildWebDAVPaths(settings);
+        const headers = {
+          Authorization: `Basic ${encodeBase64Utf8(
+            `${settings.webDAVUsername.trim()}:${settings.webDAVPassword}`
+          )}`,
+          'User-Agent': 'PulseNote-Desktop/1.0'
+        };
+        await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers);
+
+        const getRes = await webdavFetch('GET', fileUrl, headers);
+        let merged = localSnapshot;
+        if (getRes.status === 200 && getRes.body.trim()) {
+          const parsed = normalizeWorkspaceSnapshot(JSON.parse(getRes.body));
+          if (parsed) {
+            merged = mergeSnapshots(localSnapshot, parsed);
+          }
+        } else if (getRes.status !== 200 && getRes.status !== 404) {
+          return { ok: false, message: friendlyHttpError(getRes.status, fileUrl) };
+        }
+
+        const putRes = await webdavFetch(
+          'PUT',
+          fileUrl,
+          { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
+          JSON.stringify(merged, null, 2)
+        );
+        if (![200, 201, 204].includes(putRes.status)) {
+          return { ok: false, message: friendlyHttpError(putRes.status, fileUrl) };
+        }
+        const activeTodos = merged.todos.filter((t) => !t.isDeleted).length;
+        const activeNotes = merged.notes.filter((n) => !n.isDeleted).length;
+        return {
+          ok: true,
+          merged,
+          message: `同步成功（${activeTodos} 条待办 · ${activeNotes} 篇记录）`
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : `同步异常：${String(err)}`
+        };
+      }
+    },
+
+    showNotification: (payload) =>
+      invoke<void>('show_system_notification', { title: payload.title, body: payload.body }),
+
+    showFloatingAlert: (payload) => invoke<void>('show_floating_alert', { payload }),
+
+    dismissFloatingAlert: (id) => invoke<void>('dismiss_floating_alert', { alertId: id }),
+
+    getPendingAlert: (id) => invoke('get_pending_alert', { alertId: id }),
+
+    sendAlertAction: (action) => invoke<void>('send_alert_action', { action }),
+
+    onAlertAction: (cb) => createTauriListener<AlertAction>('alert:actionFromHud', cb),
+
+    updateTrayBadge: ({ count, showCount }) =>
+      invoke<void>('update_tray_badge', { count, showCount }),
+
+    broadcastState: (payload) => {
+      cachedSettings = payload.settings;
+      const senderLabel = getCurrentWindow().label;
+      return invoke<void>('broadcast_state_update', { senderLabel, payload });
+    },
+
+    onStateBroadcast: (cb) =>
+      createTauriListener<{ snapshot: WorkspaceSnapshot; settings: AppSettings }>(
+        'sync:stateUpdate',
+        (payload) => {
+          cachedSettings = payload.settings;
+          cb(payload);
+        }
+      ),
+
+    showMainWindow: (payload) =>
+      invoke<void>('show_main_window', { navigate: payload ?? null }),
+
+    onNavigateMain: (cb) =>
+      createTauriListener<{ section?: string; todoId?: string }>('window:navigateMain', cb),
+
+    onTriggerMorningBriefing: (cb) =>
+      createTauriListener<unknown>('app:triggerMorningBriefing', () => cb()),
+
+    hideTrayWindow: () => invoke<void>('hide_tray_window'),
+
+    setLaunchAtLogin: (enabled) => invoke<boolean>('set_launch_at_login', { enabled }),
+
+    quitApp: () => invoke<void>('quit_app'),
+
+    getAppVersion: () => invoke<string>('get_app_version'),
+
+    async checkForUpdates(): Promise<UpdateCheckResult> {
+      const raw = await invoke<{
+        status: number;
+        currentVersion: string;
+        platform: string;
+        arch: string;
+        body: string;
+        error?: string | null;
+      }>('fetch_latest_github_release', { apiUrl: GITHUB_LATEST_RELEASE_API });
+
+      if (raw.error) {
+        return {
+          ok: false,
+          currentVersion: raw.currentVersion,
+          hasUpdate: false,
+          htmlUrl: GITHUB_RELEASES_URL,
+          error: raw.error
+        };
+      }
+      if (raw.status === 404) {
+        return {
+          ok: true,
+          currentVersion: raw.currentVersion,
+          hasUpdate: false,
+          noReleasesYet: true,
+          htmlUrl: GITHUB_RELEASES_URL
+        };
+      }
+      if (raw.status < 200 || raw.status >= 300) {
+        return {
+          ok: false,
+          currentVersion: raw.currentVersion,
+          hasUpdate: false,
+          htmlUrl: GITHUB_RELEASES_URL,
+          error: `GitHub 返回状态码 ${raw.status}（可能是网络受限或触发频率限制）`
+        };
+      }
+
+      try {
+        const data = JSON.parse(raw.body) as {
+          tag_name?: string;
+          name?: string;
+          body?: string;
+          published_at?: string;
+          html_url?: string;
+          assets?: Array<{
+            name?: string;
+            browser_download_url?: string;
+            size?: number;
+          }>;
+        };
+        const latestVersion = String(data.tag_name ?? '').replace(/^v/i, '').trim();
+        if (!latestVersion) {
+          return {
+            ok: false,
+            currentVersion: raw.currentVersion,
+            hasUpdate: false,
+            htmlUrl: data.html_url || GITHUB_RELEASES_URL,
+            error: '无法解析远端版本号'
+          };
+        }
+        const assets: ReleaseAssetInfo[] = (Array.isArray(data.assets) ? data.assets : [])
+          .filter((a) => Boolean(a?.name && a?.browser_download_url))
+          .map((a) => ({
+            name: String(a.name),
+            downloadUrl: String(a.browser_download_url),
+            size: Number(a.size ?? 0)
+          }));
+        const matchedAsset = selectPlatformReleaseAsset(assets, raw.platform, raw.arch);
+        const hasUpdate = compareSemver(latestVersion, raw.currentVersion) > 0;
+        return {
+          ok: true,
+          currentVersion: raw.currentVersion,
+          latestVersion,
+          hasUpdate,
+          releaseName: data.name || `v${latestVersion}`,
+          releaseNotes: data.body || '',
+          publishedAt: data.published_at || '',
+          htmlUrl: data.html_url || GITHUB_RELEASES_URL,
+          asset: matchedAsset
+        };
+      } catch (err) {
+        return {
+          ok: false,
+          currentVersion: raw.currentVersion,
+          hasUpdate: false,
+          htmlUrl: GITHUB_RELEASES_URL,
+          error: `解析版本信息失败：${err instanceof Error ? err.message : String(err)}`
+        };
+      }
+    },
+
+    downloadUpdate: ({ asset, mirrorPrefix }) =>
+      invoke('download_update_file', {
+        downloadUrl: applyMirrorPrefix(asset.downloadUrl, mirrorPrefix ?? cachedSettings.updateMirrorPrefix),
+        fileName: asset.name,
+        expectedSize: asset.size || 0
+      }),
+
+    cancelUpdateDownload: () => invoke<void>('cancel_update_download'),
+
+    async installUpdate(filePath) {
+      try {
+        await invoke('install_downloaded_update', { filePath });
+        return { ok: true };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    onUpdateDownloadProgress: (cb) =>
+      createTauriListener<UpdateDownloadProgress>('updater:progress', cb),
+
+    onOpenUpdateCheck: (cb) => createTauriListener<unknown>('app:openUpdateCheck', () => cb())
+  };
+
+  window.pulseNote = api;
+}

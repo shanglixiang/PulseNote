@@ -212,7 +212,7 @@ export const WeeklyView: React.FC = () => {
 
   return (
     <div className="main-content">
-      <div className="view-header">
+      <div className="view-header" data-tauri-drag-region>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
           <button
             type="button"

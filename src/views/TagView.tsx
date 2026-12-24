@@ -45,7 +45,7 @@ export const TagView: React.FC<{ tagName: string }> = ({ tagName }) => {
 
   return (
     <div className="main-content">
-      <div className="view-header">
+      <div className="view-header" data-tauri-drag-region>
         <div>
           <h1 className="view-title">
             <TagIcon size={18} color={colorHex} />#{tagName}

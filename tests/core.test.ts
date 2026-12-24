@@ -486,6 +486,13 @@ test('SemVer comparison, platform release asset matching, and mirror prefix work
   assert.equal(selectPlatformReleaseAsset(assets, 'win32', 'x64')?.name, 'PulseNote-Setup-1.0.1.exe');
   assert.equal(selectPlatformReleaseAsset(assets, 'darwin', 'arm64')?.name, 'PulseNote-1.0.1-arm64.dmg');
 
+  const tauriAssets = [
+    { name: 'PulseNote_1.0.3_x64-setup.exe', downloadUrl: 'https://github.com/a/b/r/w.exe', size: 6_000_000 },
+    { name: 'PulseNote_1.0.3_aarch64.dmg', downloadUrl: 'https://github.com/a/b/r/m.dmg', size: 7_000_000 }
+  ];
+  assert.equal(selectPlatformReleaseAsset(tauriAssets, 'win32', 'x64')?.name, 'PulseNote_1.0.3_x64-setup.exe');
+  assert.equal(selectPlatformReleaseAsset(tauriAssets, 'darwin', 'arm64')?.name, 'PulseNote_1.0.3_aarch64.dmg');
+
   assert.equal(
     applyMirrorPrefix('https://github.com/shanglixiang/PulseNote/releases/download/v1.0.1/a.dmg', ''),
     'https://github.com/shanglixiang/PulseNote/releases/download/v1.0.1/a.dmg'

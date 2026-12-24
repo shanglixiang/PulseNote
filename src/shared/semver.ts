@@ -98,7 +98,7 @@ export function selectPlatformReleaseAsset(
     const dmgs = valid.filter((a) => a.name.toLowerCase().endsWith('.dmg'));
     if (arch === 'arm64') {
       return (
-        dmgs.find((a) => /arm64|apple/i.test(a.name)) ??
+        dmgs.find((a) => /arm64|aarch64|apple/i.test(a.name)) ??
         dmgs.find((a) => !/x64|intel/i.test(a.name)) ??
         dmgs[0] ??
         null

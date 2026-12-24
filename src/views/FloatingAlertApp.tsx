@@ -30,7 +30,7 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
     return (
       <div className="hud-shell">
         <div className="hud-card" style={{ borderColor: pMeta.colorHex }}>
-          <div className="hud-drag-bar">
+          <div className="hud-drag-bar" data-tauri-drag-region>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <BellRing size={16} color={pMeta.colorHex} />
               <strong style={{ fontSize: 13.5, color: pMeta.colorHex }}>
@@ -132,7 +132,7 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
     return (
       <div className="hud-shell">
         <div className="hud-card" style={{ borderColor: '#f59e0b' }}>
-          <div className="hud-drag-bar">
+          <div className="hud-drag-bar" data-tauri-drag-region>
             <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
               <Sun size={16} color="#f59e0b" />
               <strong style={{ fontSize: 14 }}>早安 · 轻笺每日待办简报</strong>
@@ -221,7 +221,7 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
   return (
     <div className="hud-shell">
       <div className="hud-card" style={{ borderColor: '#10b981' }}>
-        <div className="hud-drag-bar">
+        <div className="hud-drag-bar" data-tauri-drag-region>
           <div style={{ display: 'flex', alignItems: 'center', gap: 7 }}>
             <Sparkles size={16} color="#10b981" />
             <strong style={{ fontSize: 14 }}>{payload.weekKey} 周总结时间到</strong>

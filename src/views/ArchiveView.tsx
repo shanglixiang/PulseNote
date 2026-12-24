@@ -13,7 +13,7 @@ export const ArchiveView: React.FC = () => {
 
   return (
     <div className="main-content">
-      <div className="view-header">
+      <div className="view-header" data-tauri-drag-region>
         <div>
           <h1 className="view-title">
             <Archive size={19} color="#10b981" />

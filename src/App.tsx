@@ -63,7 +63,7 @@ const SearchResultsView: React.FC = () => {
 
   return (
     <div className="main-content">
-      <div className="view-header">
+      <div className="view-header" data-tauri-drag-region>
         <div>
           <h1 className="view-title">搜索结果：“{searchQuery}”</h1>
           <div className="view-subtitle">
@@ -241,7 +241,7 @@ const MainWorkspaceShell: React.FC = () => {
     <div className="app-shell">
       {/* Left Sidebar */}
       <aside className="sidebar">
-        {isMac && <div className="sidebar-mac-drag" />}
+        {isMac && <div className="sidebar-mac-drag" data-tauri-drag-region />}
 
         <div className={`sidebar-brand${isMac ? ' has-mac-pad' : ''}`}>
           <div className="brand-logo">轻</div>
