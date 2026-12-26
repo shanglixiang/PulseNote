@@ -1,13 +1,29 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
-import { Bell, CalendarClock, Check, CornerDownRight, Pin, Trash2, X } from 'lucide-react';
+import {
+  Bell,
+  CalendarClock,
+  Check,
+  CornerDownRight,
+  ListChecks,
+  Pin,
+  Play,
+  Plus,
+  Repeat,
+  Timer,
+  Trash2,
+  X
+} from 'lucide-react';
 import {
   PRIORITY_META,
   PriorityLevel,
   REPEAT_RULE_PRESETS,
+  RecurrenceFrequency,
   RepeatRule,
   TaskScope
 } from '../shared/types';
-import { addingDays, dateAt, shortDateTime, weekKey } from '../shared/dateHelpers';
+import { addingDays, dateAt, dayKey, shortDateTime, weekKey } from '../shared/dateHelpers';
+import { formatFocusMinutes } from '../shared/focusEngine';
+import { RECURRENCE_PRESETS, recurrenceSummaryText } from '../shared/recurrence';
 import { getEffectiveReminderISO } from '../shared/reminderEngine';
 import { useApp } from '../store/AppContext';
 import { DeadlineBadge, TagPill } from './Badges';
@@ -22,15 +38,22 @@ export const TodoInspector: React.FC = () => {
     activeTags,
     toggleTodoCompletion,
     updateTodo,
+    addTodoSubtask,
+    toggleTodoSubtask,
+    updateTodoSubtaskTitle,
+    deleteTodoSubtask,
     deleteTodo,
     requestConfirm,
     addTodo,
     setDueDatePreReminder,
     previewTodoAlert,
-    weeklyProgressFor
+    weeklyProgressFor,
+    focusTimer,
+    startFocusOnTodo
   } = useApp();
 
   const [newSubtaskTitle, setNewSubtaskTitle] = useState('');
+  const [newChecklistTitle, setNewChecklistTitle] = useState('');
   const titleAreaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const item = selectedTodoId ? activeTodos.find((t) => t.id === selectedTodoId) : undefined;
@@ -53,6 +76,36 @@ export const TodoInspector: React.FC = () => {
   );
 
   const subProgress = item.scope === 'weekly' ? weeklyProgressFor(item.id) : null;
+  const checklist = item.subtasks ?? [];
+  const checklistDoneCount = checklist.filter((st) => st.isCompleted).length;
+  const isFocusingThis =
+    focusTimer.phase !== 'idle' &&
+    focusTimer.phase !== 'shortBreak' &&
+    focusTimer.phase !== 'longBreak' &&
+    focusTimer.todoId === item.id;
+
+  const handleAddChecklistStep = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newChecklistTitle.trim();
+    if (!clean) return;
+    addTodoSubtask(item.id, clean);
+    setNewChecklistTitle('');
+  };
+
+  const handleRecurrenceFrequencyChange = (nextFreq: RecurrenceFrequency) => {
+    if (nextFreq === 'none') {
+      updateTodo(item.id, { recurrence: null, recurrenceNextId: null });
+      return;
+    }
+    updateTodo(item.id, {
+      recurrence: {
+        frequency: nextFreq,
+        interval: item.recurrence?.interval ?? 1,
+        endDate: item.recurrence?.endDate ?? null,
+        seriesId: item.recurrence?.seriesId ?? item.id
+      }
+    });
+  };
 
   const setQuickDue = (d: Date | null) => {
     updateTodo(item.id, { dueDate: d ? d.toISOString() : null });
@@ -121,6 +174,17 @@ export const TodoInspector: React.FC = () => {
           >
             <Pin size={13} />
           </button>
+          {!item.isCompleted && (
+            <button
+              type="button"
+              className={`btn btn-sm${isFocusingThis ? ' btn-primary' : ''}`}
+              title="开启番茄专注计时"
+              onClick={() => startFocusOnTodo(item)}
+            >
+              {isFocusingThis ? <Timer size={13} /> : <Play size={12.5} />}
+              {isFocusingThis ? '专注中' : '专注'}
+            </button>
+          )}
         </div>
         <button
           type="button"
@@ -160,6 +224,110 @@ export const TodoInspector: React.FC = () => {
             placeholder="记录上下文、关键链接或阻塞点..."
             onChange={(e) => updateTodo(item.id, { notes: e.target.value })}
           />
+        </div>
+
+        {/* Focus Time Summary Strip */}
+        {(item.focusMinutes ?? 0) > 0 && (
+          <div className="inspector-focus-summary">
+            <Timer size={13.5} color="#f43f5e" />
+            <span>
+              已专注 <strong>{formatFocusMinutes(item.focusMinutes!)}</strong>
+              {(item.pomodoroCount ?? 0) > 0 ? ` · ${item.pomodoroCount} 个番茄` : ''}
+            </span>
+          </div>
+        )}
+
+        {/* Inline Checklist Subtasks (available for both Daily & Weekly tasks) */}
+        <div
+          className="field-group"
+          style={{
+            padding: 11,
+            borderRadius: 10,
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)'
+          }}
+        >
+          <span className="field-label">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <ListChecks size={13} /> 子任务清单
+            </span>
+            {checklist.length > 0 && (
+              <span>
+                {checklistDoneCount}/{checklist.length}
+              </span>
+            )}
+          </span>
+
+          {checklist.length > 0 && (
+            <>
+              <div className="progress-track" style={{ height: 4, marginBottom: 4 }}>
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.round((checklistDoneCount / checklist.length) * 100)}%`,
+                    background: checklistDoneCount === checklist.length ? '#10b981' : 'var(--accent)'
+                  }}
+                />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                {checklist.map((st) => (
+                  <div key={st.id} className="inspector-subtask-row">
+                    <button
+                      type="button"
+                      className="todo-check-btn"
+                      onClick={() => toggleTodoSubtask(item.id, st.id)}
+                      aria-label={st.isCompleted ? '取消勾选子步骤' : '完成子步骤'}
+                    >
+                      <span className={`subtask-mini-box${st.isCompleted ? ' checked' : ''}`}>
+                        {st.isCompleted && <Check size={9} strokeWidth={3} />}
+                      </span>
+                    </button>
+                    <input
+                      className={`inspector-subtask-input${st.isCompleted ? ' done' : ''}`}
+                      value={st.title}
+                      onChange={(e) => updateTodoSubtaskTitle(item.id, st.id, e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="inspector-subtask-del"
+                      title="移除子步骤"
+                      onClick={() => deleteTodoSubtask(item.id, st.id)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+              {checklistDoneCount === checklist.length && !item.isCompleted && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{
+                    marginTop: 4,
+                    background: 'rgba(16, 185, 129, 0.14)',
+                    borderColor: 'rgba(16, 185, 129, 0.4)',
+                    color: '#10b981'
+                  }}
+                  onClick={() => toggleTodoCompletion(item.id)}
+                >
+                  <Check size={12} /> 全部步骤已完成，标记主任务完成
+                </button>
+              )}
+            </>
+          )}
+
+          <form onSubmit={handleAddChecklistStep} style={{ display: 'flex', gap: 6, marginTop: 2 }}>
+            <input
+              className="input"
+              placeholder="添加子步骤，回车新增..."
+              value={newChecklistTitle}
+              onChange={(e) => setNewChecklistTitle(e.target.value)}
+              style={{ fontSize: 12 }}
+            />
+            <button type="submit" className="btn btn-sm" disabled={!newChecklistTitle.trim()}>
+              <Plus size={12} /> 添加
+            </button>
+          </form>
         </div>
 
         {/* Scope & Target Date */}
@@ -333,6 +501,99 @@ export const TodoInspector: React.FC = () => {
             </form>
           </div>
         )}
+
+        {/* Recurring Schedule Section */}
+        <div
+          className="field-group"
+          style={{
+            padding: 11,
+            borderRadius: 10,
+            background: 'var(--bg-card)',
+            border: '1px solid var(--border)'
+          }}
+        >
+          <span className="field-label">
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <Repeat size={13} /> 重复周期
+            </span>
+            {item.recurrence && (
+              <span
+                className="badge"
+                style={{ background: 'rgba(139, 92, 246, 0.16)', color: '#8b5cf6' }}
+              >
+                {recurrenceSummaryText(item.recurrence)}
+              </span>
+            )}
+          </span>
+
+          <select
+            className="select"
+            value={item.recurrence?.frequency ?? 'none'}
+            onChange={(e) =>
+              handleRecurrenceFrequencyChange(e.target.value as RecurrenceFrequency)
+            }
+          >
+            {RECURRENCE_PRESETS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+
+          {item.recurrence && (
+            <>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12.5 }}>
+                <span style={{ color: 'var(--text-secondary)' }}>重复间隔：每</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={30}
+                  className="input"
+                  style={{ width: 64, textAlign: 'center', padding: '4px 6px' }}
+                  value={item.recurrence.interval}
+                  onChange={(e) => {
+                    const n = Math.min(30, Math.max(1, Math.round(Number(e.target.value) || 1)));
+                    updateTodo(item.id, {
+                      recurrence: { ...item.recurrence!, interval: n }
+                    });
+                  }}
+                />
+                <span style={{ color: 'var(--text-secondary)' }}>
+                  {item.recurrence.frequency === 'daily'
+                    ? '天'
+                    : item.recurrence.frequency === 'weekdays'
+                      ? '个工作日'
+                      : item.recurrence.frequency === 'weekly'
+                        ? '周'
+                        : '个月'}
+                </span>
+              </div>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  结束重复日期（留空则持续循环）
+                </span>
+                <DateTimePicker
+                  value={item.recurrence.endDate ? new Date(item.recurrence.endDate) : null}
+                  onChange={(d) =>
+                    updateTodo(item.id, {
+                      recurrence: {
+                        ...item.recurrence!,
+                        endDate: d ? dayKey(d) : null
+                      }
+                    })
+                  }
+                  mode="date"
+                  placeholder="永不结束（可选结束日期）"
+                />
+              </div>
+
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', lineHeight: 1.45 }}>
+                勾选完成后会自动生成下一期重复待办，并同步顺延截止时间与提醒、重置子任务清单。
+              </div>
+            </>
+          )}
+        </div>
 
         {/* Deadline Section */}
         <div

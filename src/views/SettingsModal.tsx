@@ -528,7 +528,7 @@ export const SettingsModal: React.FC = () => {
           <nav className="modal-tabs">
             {(
               [
-                ['reminders', '智能提醒', Bell],
+                ['reminders', '智能提醒与专注', Bell],
                 ['views', '视图与标签组', LayoutGrid],
                 ['ai', 'AI 与报告模板', Sparkles],
                 ['sync', '存储与坚果云同步', Cloud],
@@ -700,6 +700,100 @@ export const SettingsModal: React.FC = () => {
                       className={`switch${draft.playSoundOnReminder ? ' on' : ''}`}
                       onClick={() =>
                         patchDraft({ playSoundOnReminder: !draft.playSoundOnReminder })
+                      }
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div>
+                    <strong>番茄专注计时器（Pomodoro）</strong>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      专注时长会自动绑定到待办事项，并在周报 / 月报 / 年终总结中量化呈现
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+                    <div className="field-group">
+                      <span className="field-label">单次专注时长（分钟）</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={90}
+                        className="input"
+                        value={draft.pomodoroWorkMinutes}
+                        onChange={(e) =>
+                          patchDraft({
+                            pomodoroWorkMinutes: Math.min(90, Math.max(5, Number(e.target.value) || 25))
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field-group">
+                      <span className="field-label">短休息时长（分钟）</span>
+                      <input
+                        type="number"
+                        min={1}
+                        max={30}
+                        className="input"
+                        value={draft.pomodoroShortBreakMinutes}
+                        onChange={(e) =>
+                          patchDraft({
+                            pomodoroShortBreakMinutes: Math.min(
+                              30,
+                              Math.max(1, Number(e.target.value) || 5)
+                            )
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field-group">
+                      <span className="field-label">长休息时长（分钟）</span>
+                      <input
+                        type="number"
+                        min={5}
+                        max={60}
+                        className="input"
+                        value={draft.pomodoroLongBreakMinutes}
+                        onChange={(e) =>
+                          patchDraft({
+                            pomodoroLongBreakMinutes: Math.min(
+                              60,
+                              Math.max(5, Number(e.target.value) || 15)
+                            )
+                          })
+                        }
+                      />
+                    </div>
+                    <div className="field-group">
+                      <span className="field-label">长休息间隔（每 N 个番茄）</span>
+                      <input
+                        type="number"
+                        min={2}
+                        max={8}
+                        className="input"
+                        value={draft.pomodoroLongBreakInterval}
+                        onChange={(e) =>
+                          patchDraft({
+                            pomodoroLongBreakInterval: Math.min(
+                              8,
+                              Math.max(2, Number(e.target.value) || 4)
+                            )
+                          })
+                        }
+                      />
+                    </div>
+                  </div>
+
+                  <div className="switch-row">
+                    <span style={{ fontSize: 13 }}>番茄完成后自动开始休息倒计时</span>
+                    <button
+                      type="button"
+                      className={`switch${draft.pomodoroAutoStartBreak ? ' on' : ''}`}
+                      onClick={() =>
+                        patchDraft({ pomodoroAutoStartBreak: !draft.pomodoroAutoStartBreak })
                       }
                     >
                       <span className="switch-knob" />

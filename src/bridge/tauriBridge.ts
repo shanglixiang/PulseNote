@@ -445,7 +445,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, folderUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.5'
+          'User-Agent': 'PulseNote-Desktop/1.6'
         };
         const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' }, settings);
         if (![200, 204, 207].includes(res.status)) {
@@ -473,7 +473,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, fileUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.5'
+          'User-Agent': 'PulseNote-Desktop/1.6'
         };
         await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers, settings);
 

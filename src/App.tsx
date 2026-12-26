@@ -18,6 +18,7 @@ import {
   Settings,
   StickyNote,
   Sun,
+  Timer,
   Trash2,
   Trophy,
   X
@@ -41,6 +42,8 @@ import { TodoInspector } from './components/TodoInspector';
 import { TodoRow } from './components/TodoRow';
 import { AchievementToast } from './components/AchievementToast';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { FocusCockpitModal, FocusTimerStrip } from './components/FocusTimerBar';
+import { formatDurationClock } from './shared/focusEngine';
 
 const SearchResultsView: React.FC = () => {
   const { searchQuery, setSearchQuery, activeTodos, activeNotes, sortTodosForDashboard, openNote } =
@@ -335,7 +338,9 @@ const MainWorkspaceShell: React.FC = () => {
     requestConfirm,
     resolveConfirm,
     undoLastDelete,
-    achievementOverview
+    achievementOverview,
+    focusTimer,
+    todayFocusSummary
   } = useApp();
 
   const [addingTag, setAddingTag] = useState(false);
@@ -346,6 +351,7 @@ const MainWorkspaceShell: React.FC = () => {
   const [newGroupName, setNewGroupName] = useState('');
   const [tagSearch, setTagSearch] = useState('');
   const [trashOpen, setTrashOpen] = useState(false);
+  const [focusCockpitOpen, setFocusCockpitOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const isMac = window.pulseNote?.platform === 'darwin';
 
@@ -413,7 +419,9 @@ const MainWorkspaceShell: React.FC = () => {
       }
 
       if (e.key === 'Escape' && !settingsOpen && !confirmDialog) {
-        if (trashOpen) {
+        if (focusCockpitOpen) {
+          setFocusCockpitOpen(false);
+        } else if (trashOpen) {
           setTrashOpen(false);
         } else if (selectedTodoId) {
           setSelectedTodoId(null);
@@ -428,6 +436,7 @@ const MainWorkspaceShell: React.FC = () => {
     isMac,
     settingsOpen,
     confirmDialog,
+    focusCockpitOpen,
     trashOpen,
     selectedTodoId,
     searchQuery,
@@ -881,6 +890,32 @@ const MainWorkspaceShell: React.FC = () => {
           <button
             type="button"
             className="sidebar-footer-btn"
+            style={{
+              flex: '0 0 auto',
+              padding: '0 9px',
+              color: focusTimer.phase !== 'idle' ? '#f43f5e' : undefined
+            }}
+            onClick={() => setFocusCockpitOpen(true)}
+            title="番茄专注计时器与今日耗时记录"
+          >
+            <Timer size={14} />
+            {focusTimer.phase !== 'idle' ? (
+              <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, fontSize: 11.5 }}>
+                {formatDurationClock(
+                  focusTimer.phase === 'stopwatch'
+                    ? focusTimer.elapsedSeconds
+                    : Math.max(0, focusTimer.targetSeconds - focusTimer.elapsedSeconds)
+                )}
+              </span>
+            ) : todayFocusSummary.totalMinutes > 0 ? (
+              <span className="nav-badge">{todayFocusSummary.totalMinutes}m</span>
+            ) : (
+              '专注'
+            )}
+          </button>
+          <button
+            type="button"
+            className="sidebar-footer-btn"
             onClick={() => openSettingsTab(updateInfo?.hasUpdate ? 'about' : 'reminders')}
             title={isMac ? '偏好设置 (⌘,)' : '偏好设置 (Ctrl+,)'}
           >
@@ -919,6 +954,8 @@ const MainWorkspaceShell: React.FC = () => {
 
       {/* Main Content + Right Inspector */}
       <main className="main-area" style={{ flexDirection: 'column' }}>
+        <FocusTimerStrip onOpenCockpit={() => setFocusCockpitOpen(true)} />
+
         {storageLoadError && (
           <div className="storage-alert-banner">
             <AlertTriangle size={16} color="#ef4444" style={{ flexShrink: 0 }} />
@@ -984,6 +1021,7 @@ const MainWorkspaceShell: React.FC = () => {
 
       <SettingsModal />
       <TrashModal open={trashOpen} onClose={() => setTrashOpen(false)} />
+      <FocusCockpitModal open={focusCockpitOpen} onClose={() => setFocusCockpitOpen(false)} />
       <ConfirmDialog options={confirmDialog} onResolve={resolveConfirm} />
 
       {(() => {

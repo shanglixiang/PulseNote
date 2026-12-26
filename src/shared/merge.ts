@@ -1,4 +1,12 @@
-import { AchievementState, AchievementUnlockRecord, TagItem, TodoItem, WorkNote, WorkspaceSnapshot } from './types';
+import {
+  AchievementState,
+  AchievementUnlockRecord,
+  FocusSession,
+  TagItem,
+  TodoItem,
+  WorkNote,
+  WorkspaceSnapshot
+} from './types';
 
 function ts(iso: string): number {
   const n = Date.parse(iso);
@@ -118,6 +126,22 @@ export function mergeSnapshots(local: WorkspaceSnapshot, remote: WorkspaceSnapsh
 
   const mergedAchievements = mergeAchievementStates(local.achievements, remote.achievements);
 
+  const sessionMap = new Map<string, FocusSession>();
+  for (const s of local.focusSessions ?? []) sessionMap.set(s.id, s);
+  for (const rs of remote.focusSessions ?? []) {
+    const existing = sessionMap.get(rs.id);
+    if (
+      !existing ||
+      ts(rs.endedAt) > ts(existing.endedAt) ||
+      (ts(rs.endedAt) === ts(existing.endedAt) && Boolean(rs.isDeleted) && !existing.isDeleted)
+    ) {
+      sessionMap.set(rs.id, rs);
+    }
+  }
+  const mergedSessions = [...sessionMap.values()].sort((a, b) =>
+    b.startedAt.localeCompare(a.startedAt)
+  );
+
   return {
     schemaVersion: Math.max(local.schemaVersion, remote.schemaVersion),
     todos: [...todoMap.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
@@ -125,6 +149,7 @@ export function mergeSnapshots(local: WorkspaceSnapshot, remote: WorkspaceSnapsh
     tags: [...tagMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
     customDayMarks: mergedDayMarks,
     ...(mergedAchievements ? { achievements: mergedAchievements } : {}),
+    ...(mergedSessions.length > 0 ? { focusSessions: mergedSessions } : {}),
     updatedAt: ts(local.updatedAt) >= ts(remote.updatedAt) ? local.updatedAt : remote.updatedAt
   };
 }

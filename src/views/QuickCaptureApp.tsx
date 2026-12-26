@@ -8,6 +8,7 @@ import {
   Flag,
   Layers,
   LucideIcon,
+  Repeat,
   Sparkles,
   X,
   Zap
@@ -19,6 +20,7 @@ import {
   parseQuickCapture,
   resolveQuickSchedule
 } from '../shared/nlpDate';
+import { recurrenceSummaryText } from '../shared/recurrence';
 import {
   formatShortcutForDisplay,
   resolveQuickCaptureShortcut
@@ -207,7 +209,8 @@ export const QuickCaptureApp: React.FC = () => {
         priority: finalPriority,
         tags: mergedTags,
         dueDate,
-        reminder
+        reminder,
+        recurrence: fresh.recurrence
       });
       flushPendingSave();
 
@@ -343,6 +346,24 @@ export const QuickCaptureApp: React.FC = () => {
           {/* Live NLP + Priority + Tag Preview Bar */}
           {mode !== 'dailyLog' ? (
             <div className="quick-capture-chips">
+              {parsed?.recurrence && (
+                <span className="nlp-chip nlp-chip-recurrence">
+                  <Repeat size={11} />
+                  <span>重复：{recurrenceSummaryText(parsed.recurrence)}</span>
+                  <button
+                    type="button"
+                    className="nlp-chip-close"
+                    onClick={() => {
+                      setIgnoreParsedDate(true);
+                      inputRef.current?.focus();
+                    }}
+                    title="忽略识别的重复与时间"
+                  >
+                    <X size={10} />
+                  </button>
+                </span>
+              )}
+
               {schedulePreview && parsed?.dateResult && (
                 <span className="nlp-chip">
                   <Calendar size={11} />

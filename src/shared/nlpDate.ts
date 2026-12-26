@@ -1,6 +1,7 @@
 import { addingDays, dateAt, startOfDay } from './dateHelpers';
+import { parseNaturalRecurrence } from './recurrence';
 import { parseQuickInput } from './typoraParser';
-import { PriorityLevel } from './types';
+import { PriorityLevel, TaskRecurrence } from './types';
 
 /**
  * Lightweight Chinese natural-language date/time extraction for quick capture, e.g.
@@ -473,11 +474,15 @@ export interface QuickCaptureParsed {
   dateResult: NaturalDateResult | null;
   /** True when dateResult should actually strip and schedule on submit. */
   hasSchedule: boolean;
+  /** Parsed recurring schedule (e.g. 每天 / 每个工作日 / 每周五 / 每月15号). */
+  recurrence: TaskRecurrence | null;
+  /** Raw Chinese recurrence phrase that was recognized. */
+  recurrenceMatch: string | null;
 }
 
 /**
  * Full interactive quick-capture parser combining priority shorthands, `#tags`,
- * and Chinese natural-language date/time expressions.
+ * Chinese recurrence expressions, and natural-language date/time expressions.
  * Keeps `parseQuickInput` untouched for historical Typora Markdown import.
  */
 export function parseQuickCapture(
@@ -494,20 +499,48 @@ export function parseQuickCapture(
       prioritySpecified: meta.prioritySpecified,
       tags: meta.tags,
       dateResult: null,
-      hasSchedule: false
+      hasSchedule: false,
+      recurrence: null,
+      recurrenceMatch: null
     };
   }
 
-  const dateResult = parseNaturalDate(meta.title, options.now);
-  const matched = dateResult.matches.length > 0;
-  const hasSchedule = matched && dateResult.text.length > 0;
+  const recRes = parseNaturalRecurrence(meta.title, options.now);
+  const workingText = recRes.recurrence && recRes.text ? recRes.text : meta.title;
+  const dateResult = parseNaturalDate(workingText, options.now);
+
+  let effectiveDateResult: NaturalDateResult | null = null;
+  if (dateResult.matches.length > 0) {
+    effectiveDateResult =
+      !dateResult.date && recRes.initialDate
+        ? { ...dateResult, date: recRes.initialDate }
+        : dateResult;
+  } else if (recRes.initialDate) {
+    effectiveDateResult = {
+      text: workingText,
+      date: recRes.initialDate,
+      time: null,
+      isDeadline: false,
+      isRelativeTime: false,
+      matches: recRes.matchText ? [recRes.matchText] : []
+    };
+  }
+
+  const finalTitleCandidate =
+    dateResult.matches.length > 0 ? dateResult.text : workingText;
+  const hasCleanedTitle = finalTitleCandidate.length > 0;
+  const hasSchedule = Boolean(effectiveDateResult && hasCleanedTitle);
+  const effectiveRecurrence = recRes.recurrence && hasCleanedTitle ? recRes.recurrence : null;
+
   return {
-    title: hasSchedule ? dateResult.text : meta.title,
+    title: hasCleanedTitle ? finalTitleCandidate : meta.title,
     rawTitle: meta.title,
     priority: meta.priority,
     prioritySpecified: meta.prioritySpecified,
     tags: meta.tags,
-    dateResult: matched ? dateResult : null,
-    hasSchedule
+    dateResult: effectiveDateResult,
+    hasSchedule,
+    recurrence: effectiveRecurrence,
+    recurrenceMatch: effectiveRecurrence ? recRes.matchText : null
   };
 }

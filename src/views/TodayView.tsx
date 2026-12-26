@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, FileText, Sparkles, Sun } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FileText, Sparkles, Sun, Timer } from 'lucide-react';
 import { addingDays, chineseFullDate, dayKey, isSameDay, startOfDay } from '../shared/dateHelpers';
+import { formatFocusMinutes } from '../shared/focusEngine';
 import { generateDailyWorkSummary } from '../shared/summary';
 import { useApp } from '../store/AppContext';
 import { ProgressRing } from '../components/Badges';
@@ -20,6 +21,8 @@ export const TodayView: React.FC = () => {
     dayActivityFor,
     dailyLogFor,
     upsertDailyLog,
+    todayFocusSummary,
+    startFocusOnTodo,
     showToast
   } = useApp();
 
@@ -43,7 +46,14 @@ export const TodayView: React.FC = () => {
 
   const handleAppendCompleted = () => {
     const allCompletedThatDay = dayActivityFor(selectedDay).completedTodos;
-    const snippet = generateDailyWorkSummary(selectedDay, allCompletedThatDay);
+    let snippet = generateDailyWorkSummary(selectedDay, allCompletedThatDay);
+    if (isViewingToday && todayFocusSummary.totalMinutes > 0) {
+      const pomHint =
+        todayFocusSummary.pomodoroCount > 0
+          ? `（${todayFocusSummary.pomodoroCount} 个番茄，共 ${todayFocusSummary.sessionCount} 次）`
+          : `（共 ${todayFocusSummary.sessionCount} 次）`;
+      snippet += `\n- 🍅 今日深度专注：**${formatFocusMinutes(todayFocusSummary.totalMinutes)}**${pomHint}`;
+    }
     const merged = logContent.trim() ? `${logContent.trim()}\n\n${snippet}` : snippet;
     upsertDailyLog(selectedDay, merged);
     showToast(
@@ -65,11 +75,24 @@ export const TodayView: React.FC = () => {
             </h1>
             <div className="view-subtitle">
               {chineseFullDate(selectedDay)} · 已完成 {completed.length} / {dayTodos.length} 项
+              {isViewingToday && todayFocusSummary.totalMinutes > 0
+                ? ` · 今日已专注 ${formatFocusMinutes(todayFocusSummary.totalMinutes)}`
+                : ''}
             </div>
           </div>
         </div>
 
         <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          {isViewingToday && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => startFocusOnTodo(pending[0] ?? null)}
+              title={pending[0] ? `开始专注：${pending[0].title}` : '开启一轮自由番茄专注'}
+            >
+              <Timer size={13} color="#f43f5e" /> 开始专注
+            </button>
+          )}
           <button
             type="button"
             className="btn btn-icon"

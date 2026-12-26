@@ -8,6 +8,7 @@ import {
   CustomDayMark,
   DEFAULT_TAGS,
   DayActivitySummary,
+  FocusSession,
   MonthActivitySummary,
   PRIORITY_META,
   PriorityLevel,
@@ -16,8 +17,10 @@ import {
   RepeatRule,
   ReportTemplateId,
   TagItem,
+  TaskRecurrence,
   TaskScope,
   TodoItem,
+  TodoSubtask,
   WeeklyTabMode,
   WorkNote,
   WorkspaceSnapshot,
@@ -31,8 +34,16 @@ import {
   computeAchievementMetrics,
   evaluateAchievements
 } from '../shared/achievements';
-import { playAchievementChime, playReminderChime } from '../shared/sound';
+import { playAchievementChime, playFocusCompleteChime, playReminderChime } from '../shared/sound';
 import { mergeSnapshots } from '../shared/merge';
+import { buildNextRecurringTodo } from '../shared/recurrence';
+import {
+  computeElapsedFocusSeconds,
+  computeRecordableFocusMinutes,
+  formatFocusMinutes,
+  summarizeTodayFocus,
+  TodayFocusSummary
+} from '../shared/focusEngine';
 import {
   addingDays,
   dateAt,
@@ -43,6 +54,7 @@ import {
   isSameDay,
   monthGridDays,
   parseCompactDate,
+  shortDate,
   shortDateTime,
   startOfDay,
   startOfMonth,
@@ -69,6 +81,19 @@ import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
 import { ConfirmDialogOptions } from '../components/ConfirmDialog';
 
 export type SettingsTabId = 'reminders' | 'views' | 'ai' | 'sync' | 'typora' | 'appearance' | 'about';
+
+export type FocusTimerPhase = 'idle' | 'work' | 'shortBreak' | 'longBreak' | 'stopwatch';
+
+export interface FocusTimerState {
+  phase: FocusTimerPhase;
+  isRunning: boolean;
+  todoId: string | null;
+  todoTitle: string;
+  targetSeconds: number;
+  elapsedSeconds: number;
+  completedPomodorosInCycle: number;
+  startedAtISO: string | null;
+}
 
 export interface AchievementUnlockNotice {
   id: string;
@@ -168,9 +193,15 @@ interface AppContextValue {
     parentWeeklyTodoID?: string | null;
     reminder?: ReminderConfig | null;
     notes?: string;
+    recurrence?: TaskRecurrence | null;
+    subtasks?: TodoSubtask[];
   }) => TodoItem;
   toggleTodoCompletion: (id: string) => void;
   updateTodo: (id: string, patch: Partial<TodoItem>) => void;
+  addTodoSubtask: (todoId: string, title: string) => void;
+  toggleTodoSubtask: (todoId: string, subtaskId: string) => void;
+  updateTodoSubtaskTitle: (todoId: string, subtaskId: string, title: string) => void;
+  deleteTodoSubtask: (todoId: string, subtaskId: string) => void;
   deleteTodo: (id: string) => void;
   restoreTodo: (id: string) => void;
   permanentlyDeleteTodo: (id: string) => void;
@@ -243,6 +274,23 @@ interface AppContextValue {
   dismissUnlockNotice: () => void;
   togglePinAchievement: (id: string) => void;
   markAllAchievementsSeen: () => void;
+
+  // Pomodoro focus timer & sessions
+  focusSessions: FocusSession[];
+  activeFocusSessions: FocusSession[];
+  todayFocusSummary: TodayFocusSummary;
+  focusTimer: FocusTimerState;
+  startFocusOnTodo: (
+    todo: TodoItem | null,
+    options?: { mode?: 'pomodoro' | 'stopwatch'; minutes?: number }
+  ) => void;
+  startFocusBreak: (kind?: 'shortBreak' | 'longBreak') => void;
+  pauseFocusTimer: () => void;
+  resumeFocusTimer: () => void;
+  completeFocusSessionNow: () => void;
+  discardFocusTimer: () => void;
+  bindFocusTodo: (todo: TodoItem | null) => void;
+  deleteFocusSession: (sessionId: string) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -342,6 +390,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const [achievements, setAchievements] = useState<AchievementState>(() =>
     defaultAchievementState(false)
   );
+  const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
   const [unlockQueue, setUnlockQueue] = useState<AchievementUnlockNotice[]>([]);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings());
   const [activeDataPath, setActiveDataPath] = useState('');
@@ -390,8 +439,24 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const toastTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
-  const stateRef = useRef({ todos, notes, tags, customDayMarks, achievements, settings });
-  stateRef.current = { todos, notes, tags, customDayMarks, achievements, settings };
+  const stateRef = useRef({
+    todos,
+    notes,
+    tags,
+    customDayMarks,
+    achievements,
+    focusSessions,
+    settings
+  });
+  stateRef.current = {
+    todos,
+    notes,
+    tags,
+    customDayMarks,
+    achievements,
+    focusSessions,
+    settings
+  };
 
   const showToast = useCallback((msg: string, action?: ToastAction) => {
     setToastMessage(msg);
@@ -512,6 +577,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setTags(res.snapshot.tags.length > 0 ? res.snapshot.tags : DEFAULT_TAGS);
           setCustomDayMarks(res.snapshot.customDayMarks ?? {});
           setAchievements(res.snapshot.achievements ?? defaultAchievementState(false));
+          setFocusSessions(res.snapshot.focusSessions ?? []);
           skipNextSaveRef.current = true;
           if (res.recoveredFromBackup && !isSecondaryWindow) {
             showToast(`检测到数据文件异常，已自动从备份恢复（${res.recoveredFromBackup}）`);
@@ -524,6 +590,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setNotes([]);
           setTags(DEFAULT_TAGS);
           setAchievements(defaultAchievementState(true));
+          setFocusSessions([]);
           skipNextSaveRef.current = true;
         } else if (res.isFirstRun && !isSecondaryWindow) {
           const seed = buildSeedSnapshot();
@@ -531,12 +598,14 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setNotes(seed.notes);
           setTags(seed.tags);
           setAchievements(seed.achievements ?? defaultAchievementState(true));
+          setFocusSessions([]);
           skipNextSaveRef.current = false;
         } else {
           setTodos([]);
           setNotes([]);
           setTags(DEFAULT_TAGS);
           setAchievements(defaultAchievementState(true));
+          setFocusSessions([]);
           skipNextSaveRef.current = true;
         }
         setLoaded(true);
@@ -561,6 +630,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       tags?: TagItem[];
       customDayMarks?: Record<string, CustomDayMark>;
       achievements?: AchievementState;
+      focusSessions?: FocusSession[];
       settings?: AppSettings;
     }) => {
       if (saveTimerRef.current) {
@@ -571,6 +641,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       if (storageProtectedRef.current) return;
 
       const cur = stateRef.current;
+      const nextFocusSessions = overrides?.focusSessions ?? cur.focusSessions;
       const snapshot: WorkspaceSnapshot = {
         schemaVersion: 1,
         todos: overrides?.todos ?? cur.todos,
@@ -578,6 +649,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         tags: overrides?.tags ?? cur.tags,
         customDayMarks: overrides?.customDayMarks ?? cur.customDayMarks,
         achievements: overrides?.achievements ?? cur.achievements,
+        ...(nextFocusSessions.length > 0 ? { focusSessions: nextFocusSessions } : {}),
         updatedAt: new Date().toISOString()
       };
       const nextSettings = overrides?.settings ?? cur.settings;
@@ -606,7 +678,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     saveTimerRef.current = window.setTimeout(() => {
       persistSnapshotNow();
     }, 320);
-  }, [todos, notes, tags, customDayMarks, achievements, loaded, persistSnapshotNow]);
+  }, [todos, notes, tags, customDayMarks, achievements, focusSessions, loaded, persistSnapshotNow]);
 
   // Flush any pending debounced write on window unload / hide
   useEffect(() => {
@@ -631,12 +703,14 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const nextTags = snapshot.tags.length > 0 ? snapshot.tags : DEFAULT_TAGS;
       const nextMarks = snapshot.customDayMarks ?? {};
       const nextAch = snapshot.achievements ?? stateRef.current.achievements;
+      const nextSessions = snapshot.focusSessions ?? [];
       stateRef.current = {
         todos: snapshot.todos,
         notes: snapshot.notes,
         tags: nextTags,
         customDayMarks: nextMarks,
         achievements: nextAch,
+        focusSessions: nextSessions,
         settings: remoteSettings
       };
       setTodos(snapshot.todos);
@@ -646,6 +720,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       if (snapshot.achievements) {
         setAchievements(snapshot.achievements);
       }
+      setFocusSessions(nextSessions);
       setSettings(remoteSettings);
     });
   }, []);
@@ -774,6 +849,14 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const activeTodos = useMemo(() => todos.filter((t) => !t.isDeleted), [todos]);
   const activeNotes = useMemo(() => notes.filter((n) => !n.isDeleted), [notes]);
   const activeTags = useMemo(() => tags.filter((g) => !g.isDeleted), [tags]);
+  const activeFocusSessions = useMemo(
+    () => focusSessions.filter((s) => !s.isDeleted),
+    [focusSessions]
+  );
+  const todayFocusSummary = useMemo(
+    () => summarizeTodayFocus(activeFocusSessions, clockNow),
+    [activeFocusSessions, clockNow]
+  );
 
   const deletedTodos = useMemo(
     () =>
@@ -915,7 +998,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         updatedAt: nowISO,
         reminder: input.reminder ?? null,
         isPinned: false,
-        isDeleted: false
+        isDeleted: false,
+        ...(input.recurrence ? { recurrence: input.recurrence } : {}),
+        ...(input.subtasks && input.subtasks.length > 0 ? { subtasks: input.subtasks } : {})
       };
 
       const nextTodos = [item, ...stateRef.current.todos];
@@ -926,25 +1011,57 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     [ensureTag]
   );
 
-  const toggleTodoCompletion = useCallback((id: string) => {
-    const nowISO = new Date().toISOString();
-    const nextTodos = stateRef.current.todos.map((t) => {
-      if (t.id !== id) return t;
-      const nextCompleted = !t.isCompleted;
-      return {
-        ...t,
-        isCompleted: nextCompleted,
-        completedAt: nextCompleted ? nowISO : null,
-        reminder:
-          nextCompleted && t.reminder
-            ? { ...t.reminder, isEnabled: false, snoozedUntil: null }
-            : t.reminder,
-        updatedAt: nowISO
-      };
-    });
-    stateRef.current.todos = nextTodos;
-    setTodos(nextTodos);
-  }, []);
+  const toggleTodoCompletion = useCallback(
+    (id: string) => {
+      const now = new Date();
+      const nowISO = now.toISOString();
+      const curTodos = stateRef.current.todos;
+      let spawnedNext: TodoItem | null = null;
+
+      const mapped = curTodos.map((t) => {
+        if (t.id !== id) return t;
+        const nextCompleted = !t.isCompleted;
+        let nextRecurrenceNextId = t.recurrenceNextId ?? null;
+
+        if (nextCompleted && t.recurrence) {
+          const alreadySpawned =
+            nextRecurrenceNextId &&
+            curTodos.some((other) => other.id === nextRecurrenceNextId && !other.isDeleted);
+          if (!alreadySpawned) {
+            const candidate = buildNextRecurringTodo(t, now);
+            if (candidate) {
+              spawnedNext = candidate;
+              nextRecurrenceNextId = candidate.id;
+            }
+          }
+        }
+
+        return {
+          ...t,
+          isCompleted: nextCompleted,
+          completedAt: nextCompleted ? nowISO : null,
+          reminder:
+            nextCompleted && t.reminder
+              ? { ...t.reminder, isEnabled: false, snoozedUntil: null }
+              : t.reminder,
+          ...(t.recurrence ? { recurrenceNextId: nextRecurrenceNextId } : {}),
+          updatedAt: nowISO
+        };
+      });
+
+      const nextTodos = spawnedNext ? [spawnedNext, ...mapped] : mapped;
+      stateRef.current.todos = nextTodos;
+      setTodos(nextTodos);
+
+      if (spawnedNext) {
+        const nextItem = spawnedNext as TodoItem;
+        showToast(
+          `已完成重复待办，已自动生成下一期（${shortDate(new Date(nextItem.targetDate), now)}）`
+        );
+      }
+    },
+    [showToast]
+  );
 
   const updateTodo = useCallback(
     (id: string, patch: Partial<TodoItem>) => {
@@ -956,6 +1073,69 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     },
     [ensureTag]
   );
+
+  const addTodoSubtask = useCallback((todoId: string, title: string) => {
+    const clean = title.trim();
+    if (!clean) return;
+    const nowISO = new Date().toISOString();
+    const nextSubtask: TodoSubtask = {
+      id: crypto.randomUUID(),
+      title: clean,
+      isCompleted: false
+    };
+    setTodos((prev) =>
+      prev.map((t) =>
+        t.id === todoId
+          ? { ...t, subtasks: [...(t.subtasks ?? []), nextSubtask], updatedAt: nowISO }
+          : t
+      )
+    );
+  }, []);
+
+  const toggleTodoSubtask = useCallback((todoId: string, subtaskId: string) => {
+    const nowISO = new Date().toISOString();
+    setTodos((prev) =>
+      prev.map((t) => {
+        if (t.id !== todoId || !t.subtasks) return t;
+        return {
+          ...t,
+          subtasks: t.subtasks.map((st) =>
+            st.id === subtaskId ? { ...st, isCompleted: !st.isCompleted } : st
+          ),
+          updatedAt: nowISO
+        };
+      })
+    );
+  }, []);
+
+  const updateTodoSubtaskTitle = useCallback((todoId: string, subtaskId: string, title: string) => {
+    const nowISO = new Date().toISOString();
+    setTodos((prev) =>
+      prev.map((t) => {
+        if (t.id !== todoId || !t.subtasks) return t;
+        return {
+          ...t,
+          subtasks: t.subtasks.map((st) => (st.id === subtaskId ? { ...st, title } : st)),
+          updatedAt: nowISO
+        };
+      })
+    );
+  }, []);
+
+  const deleteTodoSubtask = useCallback((todoId: string, subtaskId: string) => {
+    const nowISO = new Date().toISOString();
+    setTodos((prev) =>
+      prev.map((t) => {
+        if (t.id !== todoId || !t.subtasks) return t;
+        const filtered = t.subtasks.filter((st) => st.id !== subtaskId);
+        return {
+          ...t,
+          subtasks: filtered.length > 0 ? filtered : undefined,
+          updatedAt: nowISO
+        };
+      })
+    );
+  }, []);
 
   const restoreTodo = useCallback(
     (id: string) => {
@@ -1320,15 +1500,17 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     (anchorDate: Date, templateId?: ReportTemplateId) => {
       const wk = weekKey(anchorDate);
       const effectiveTpl = templateId ?? stateRef.current.settings.defaultReportTemplate ?? 'standard';
+      const periodData = collectPeriodReportData(
+        { kind: 'weekly', anchorDate },
+        stateRef.current.todos,
+        stateRef.current.notes,
+        stateRef.current.focusSessions
+      );
       const md =
-        effectiveTpl === 'standard'
+        effectiveTpl === 'standard' && periodData.stats.focusTotalMinutes === 0
           ? generateWeeklySummary(anchorDate, stateRef.current.todos, stateRef.current.notes)
           : renderReportFromTemplate(
-              collectPeriodReportData(
-                { kind: 'weekly', anchorDate },
-                stateRef.current.todos,
-                stateRef.current.notes
-              ),
+              periodData,
               effectiveTpl,
               stateRef.current.settings.customReportTemplate
             );
@@ -1693,6 +1875,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         tags: stateRef.current.tags,
         customDayMarks: stateRef.current.customDayMarks,
         achievements: stateRef.current.achievements,
+        ...(stateRef.current.focusSessions.length > 0
+          ? { focusSessions: stateRef.current.focusSessions }
+          : {}),
         updatedAt: new Date().toISOString()
       };
       void window.pulseNote.broadcastState({ snapshot, settings: merged });
@@ -1724,6 +1909,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
             tags: cur.tags,
             customDayMarks: cur.customDayMarks,
             achievements: cur.achievements,
+            ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
             updatedAt: new Date().toISOString()
           };
           await window.pulseNote.saveWorkspace(preSnapshot);
@@ -1752,6 +1938,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         tags: cur.tags,
         customDayMarks: cur.customDayMarks,
         achievements: cur.achievements,
+        ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
         updatedAt: new Date().toISOString()
       };
 
@@ -1776,6 +1963,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const nextTags = finalSnapshot.tags.length > 0 ? finalSnapshot.tags : DEFAULT_TAGS;
       const nextMarks = finalSnapshot.customDayMarks ?? {};
       const nextAch = finalSnapshot.achievements ?? cur.achievements;
+      const nextSessions = finalSnapshot.focusSessions ?? [];
       const snapshotToPersist: WorkspaceSnapshot = {
         schemaVersion: 1,
         todos: finalSnapshot.todos,
@@ -1783,6 +1971,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         tags: nextTags,
         customDayMarks: nextMarks,
         achievements: nextAch,
+        ...(nextSessions.length > 0 ? { focusSessions: nextSessions } : {}),
         updatedAt: new Date().toISOString()
       };
 
@@ -1804,6 +1993,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         tags: nextTags,
         customDayMarks: nextMarks,
         achievements: nextAch,
+        focusSessions: nextSessions,
         settings: mergedSettings
       };
       setTodos(snapshotToPersist.todos);
@@ -1811,6 +2001,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       setTags(nextTags);
       setCustomDayMarks(nextMarks);
       setAchievements(nextAch);
+      setFocusSessions(nextSessions);
       setSettings(mergedSettings);
       if (saveSettingsRes.activeDataPath) setActiveDataPath(saveSettingsRes.activeDataPath);
 
@@ -2219,6 +2410,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       tags: stateRef.current.tags,
       customDayMarks: stateRef.current.customDayMarks,
       achievements: stateRef.current.achievements,
+      ...(stateRef.current.focusSessions.length > 0
+        ? { focusSessions: stateRef.current.focusSessions }
+        : {}),
       updatedAt: new Date().toISOString()
     };
     const res = await window.pulseNote.exportAllMarkdown({ snapshot });
@@ -2252,6 +2446,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           tags: stateRef.current.tags,
           customDayMarks: stateRef.current.customDayMarks,
           achievements: stateRef.current.achievements,
+          ...(stateRef.current.focusSessions.length > 0
+            ? { focusSessions: stateRef.current.focusSessions }
+            : {}),
           updatedAt: new Date().toISOString()
         };
         const res = await window.pulseNote.webdavSync({ snapshot, settings: curSettings });
@@ -2265,6 +2462,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
             tags: liveNow.tags,
             customDayMarks: liveNow.customDayMarks,
             achievements: liveNow.achievements,
+            ...(liveNow.focusSessions.length > 0 ? { focusSessions: liveNow.focusSessions } : {}),
             updatedAt: new Date().toISOString()
           };
           const reconciled = mergeSnapshots(liveSnapshot, res.merged);
@@ -2275,6 +2473,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           if (reconciled.achievements) {
             setAchievements(reconciled.achievements);
           }
+          setFocusSessions(reconciled.focusSessions ?? []);
           const hhmm = new Date().toTimeString().slice(0, 5);
           setSyncStatusText(`上次同步 ${hhmm}`);
           if (!silent) showToast(res.message);
@@ -2461,6 +2660,387 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     [achievements, todos, notes, tags, customDayMarks, todayRefDate]
   );
 
+  // ===== Pomodoro & Stopwatch Focus Timer (wall-clock accurate across window sleep) =====
+  const [focusTimer, setFocusTimer] = useState<FocusTimerState>({
+    phase: 'idle',
+    isRunning: false,
+    todoId: null,
+    todoTitle: '自由专注',
+    targetSeconds: 25 * 60,
+    elapsedSeconds: 0,
+    completedPomodorosInCycle: 0,
+    startedAtISO: null
+  });
+  const focusTimerRef = useRef<FocusTimerState>(focusTimer);
+  focusTimerRef.current = focusTimer;
+  const focusRunningStartMsRef = useRef<number | null>(null);
+  const focusAccumulatedMsRef = useRef<number>(0);
+
+  const recordCompletedFocusSession = useCallback(
+    (params: {
+      todoId: string | null;
+      todoTitle: string;
+      startedAtISO: string;
+      durationMinutes: number;
+      mode: 'pomodoro' | 'stopwatch';
+      completed: boolean;
+    }) => {
+      if (params.durationMinutes < 1) return;
+      const nowISO = new Date().toISOString();
+      const linkedTodo = params.todoId
+        ? stateRef.current.todos.find((t) => t.id === params.todoId && !t.isDeleted)
+        : undefined;
+      const session: FocusSession = {
+        id: crypto.randomUUID(),
+        todoId: linkedTodo ? linkedTodo.id : null,
+        todoTitle: linkedTodo ? linkedTodo.title : params.todoTitle || '自由专注',
+        tags: linkedTodo ? [...linkedTodo.tags] : [],
+        startedAt: params.startedAtISO,
+        endedAt: nowISO,
+        durationMinutes: params.durationMinutes,
+        mode: params.mode,
+        completed: params.completed
+      };
+
+      const nextSessions = [session, ...stateRef.current.focusSessions];
+      stateRef.current.focusSessions = nextSessions;
+      setFocusSessions(nextSessions);
+
+      if (linkedTodo) {
+        const nextTodos = stateRef.current.todos.map((t) => {
+          if (t.id !== linkedTodo.id) return t;
+          return {
+            ...t,
+            focusMinutes: (t.focusMinutes ?? 0) + params.durationMinutes,
+            pomodoroCount:
+              (t.pomodoroCount ?? 0) + (params.mode === 'pomodoro' && params.completed ? 1 : 0),
+            updatedAt: nowISO
+          };
+        });
+        stateRef.current.todos = nextTodos;
+        setTodos(nextTodos);
+      }
+    },
+    []
+  );
+
+  const startFocusBreak = useCallback(
+    (kind?: 'shortBreak' | 'longBreak') => {
+      const s = stateRef.current.settings;
+      const prev = focusTimerRef.current;
+      const resolvedKind: 'shortBreak' | 'longBreak' =
+        kind ??
+        (prev.completedPomodorosInCycle > 0 &&
+        prev.completedPomodorosInCycle % Math.max(2, s.pomodoroLongBreakInterval) === 0
+          ? 'longBreak'
+          : 'shortBreak');
+      const mins =
+        resolvedKind === 'longBreak'
+          ? s.pomodoroLongBreakMinutes
+          : s.pomodoroShortBreakMinutes;
+      const nowMs = Date.now();
+      focusRunningStartMsRef.current = nowMs;
+      focusAccumulatedMsRef.current = 0;
+      setFocusTimer((curr) => ({
+        ...curr,
+        phase: resolvedKind,
+        isRunning: true,
+        targetSeconds: Math.max(60, mins * 60),
+        elapsedSeconds: 0,
+        startedAtISO: new Date(nowMs).toISOString()
+      }));
+    },
+    []
+  );
+
+  const startFocusOnTodo = useCallback(
+    (
+      todo: TodoItem | null,
+      options?: { mode?: 'pomodoro' | 'stopwatch'; minutes?: number }
+    ) => {
+      const s = stateRef.current.settings;
+      const mode = options?.mode ?? 'pomodoro';
+      const mins = options?.minutes ?? s.pomodoroWorkMinutes ?? 25;
+      const nowMs = Date.now();
+      focusRunningStartMsRef.current = nowMs;
+      focusAccumulatedMsRef.current = 0;
+
+      const phase: FocusTimerPhase = mode === 'stopwatch' ? 'stopwatch' : 'work';
+      const nextState: FocusTimerState = {
+        phase,
+        isRunning: true,
+        todoId: todo ? todo.id : null,
+        todoTitle: todo ? todo.title : '自由专注',
+        targetSeconds: phase === 'work' ? Math.max(60, Math.round(mins) * 60) : 0,
+        elapsedSeconds: 0,
+        completedPomodorosInCycle: focusTimerRef.current.completedPomodorosInCycle,
+        startedAtISO: new Date(nowMs).toISOString()
+      };
+      focusTimerRef.current = nextState;
+      setFocusTimer(nextState);
+    },
+    []
+  );
+
+  const pauseFocusTimer = useCallback(() => {
+    const cur = focusTimerRef.current;
+    if (!cur.isRunning || cur.phase === 'idle') return;
+    const nowMs = Date.now();
+    if (focusRunningStartMsRef.current !== null) {
+      focusAccumulatedMsRef.current += Math.max(0, nowMs - focusRunningStartMsRef.current);
+      focusRunningStartMsRef.current = null;
+    }
+    const elapsed = Math.floor(focusAccumulatedMsRef.current / 1000);
+    setFocusTimer((prev) => ({ ...prev, isRunning: false, elapsedSeconds: elapsed }));
+  }, []);
+
+  const resumeFocusTimer = useCallback(() => {
+    const cur = focusTimerRef.current;
+    if (cur.isRunning || cur.phase === 'idle') return;
+    focusRunningStartMsRef.current = Date.now();
+    setFocusTimer((prev) => ({ ...prev, isRunning: true }));
+  }, []);
+
+  const discardFocusTimer = useCallback(() => {
+    focusRunningStartMsRef.current = null;
+    focusAccumulatedMsRef.current = 0;
+    setFocusTimer((prev) => ({
+      ...prev,
+      phase: 'idle',
+      isRunning: false,
+      elapsedSeconds: 0,
+      startedAtISO: null
+    }));
+  }, []);
+
+  const completeFocusSessionNow = useCallback(() => {
+    const cur = focusTimerRef.current;
+    if (cur.phase === 'idle') return;
+    const nowMs = Date.now();
+    const elapsed = computeElapsedFocusSeconds(
+      focusRunningStartMsRef.current,
+      focusAccumulatedMsRef.current,
+      nowMs
+    );
+    focusRunningStartMsRef.current = null;
+    focusAccumulatedMsRef.current = 0;
+
+    if (cur.phase === 'shortBreak' || cur.phase === 'longBreak') {
+      setFocusTimer((prev) => ({
+        ...prev,
+        phase: 'idle',
+        isRunning: false,
+        elapsedSeconds: 0,
+        startedAtISO: null
+      }));
+      showToast('已结束休息，可随时开始下一轮专注');
+      return;
+    }
+
+    const recordedMinutes = computeRecordableFocusMinutes(elapsed);
+    const isFullPomodoro = cur.phase === 'work' && elapsed >= cur.targetSeconds;
+
+    if (recordedMinutes >= 1) {
+      recordCompletedFocusSession({
+        todoId: cur.todoId,
+        todoTitle: cur.todoTitle,
+        startedAtISO: cur.startedAtISO ?? new Date(nowMs - elapsed * 1000).toISOString(),
+        durationMinutes: recordedMinutes,
+        mode: cur.phase === 'stopwatch' ? 'stopwatch' : 'pomodoro',
+        completed: cur.phase === 'stopwatch' ? true : isFullPomodoro
+      });
+      showToast(`已记录专注 ${formatFocusMinutes(recordedMinutes)}（${cur.todoTitle}）`);
+    } else {
+      showToast('本次专注不足 1 分钟，未计入统计');
+    }
+
+    setFocusTimer((prev) => ({
+      ...prev,
+      phase: 'idle',
+      isRunning: false,
+      elapsedSeconds: 0,
+      startedAtISO: null,
+      completedPomodorosInCycle:
+        isFullPomodoro ? prev.completedPomodorosInCycle + 1 : prev.completedPomodorosInCycle
+    }));
+  }, [recordCompletedFocusSession, showToast]);
+
+  const bindFocusTodo = useCallback((todo: TodoItem | null) => {
+    setFocusTimer((prev) => ({
+      ...prev,
+      todoId: todo ? todo.id : null,
+      todoTitle: todo ? todo.title : '自由专注'
+    }));
+  }, []);
+
+  const deleteFocusSession = useCallback(
+    (sessionId: string) => {
+      const target = stateRef.current.focusSessions.find((s) => s.id === sessionId && !s.isDeleted);
+      if (!target) return;
+      const nowISO = new Date().toISOString();
+      const nextSessions = stateRef.current.focusSessions.map((s) =>
+        s.id === sessionId ? { ...s, isDeleted: true, endedAt: nowISO } : s
+      );
+      stateRef.current.focusSessions = nextSessions;
+      setFocusSessions(nextSessions);
+
+      if (target.todoId) {
+        const nextTodos = stateRef.current.todos.map((t) => {
+          if (t.id !== target.todoId) return t;
+          const nextMins = Math.max(0, (t.focusMinutes ?? 0) - target.durationMinutes);
+          const nextPoms = Math.max(
+            0,
+            (t.pomodoroCount ?? 0) - (target.mode === 'pomodoro' && target.completed ? 1 : 0)
+          );
+          return {
+            ...t,
+            focusMinutes: nextMins > 0 ? nextMins : undefined,
+            pomodoroCount: nextPoms > 0 ? nextPoms : undefined,
+            updatedAt: nowISO
+          };
+        });
+        stateRef.current.todos = nextTodos;
+        setTodos(nextTodos);
+      }
+      showToast('已删除该条专注记录');
+    },
+    [showToast]
+  );
+
+  // Live focus ticker (500ms interval, wall-clock drift-proof)
+  useEffect(() => {
+    if (!focusTimer.isRunning || focusTimer.phase === 'idle') return;
+
+    const tick = () => {
+      const cur = focusTimerRef.current;
+      if (!cur.isRunning || cur.phase === 'idle') return;
+      const nowMs = Date.now();
+      const elapsed = computeElapsedFocusSeconds(
+        focusRunningStartMsRef.current,
+        focusAccumulatedMsRef.current,
+        nowMs
+      );
+
+      if (cur.phase === 'stopwatch') {
+        if (elapsed !== cur.elapsedSeconds) {
+          setFocusTimer((prev) => ({ ...prev, elapsedSeconds: elapsed }));
+        }
+        return;
+      }
+
+      if (elapsed >= cur.targetSeconds) {
+        focusRunningStartMsRef.current = null;
+        focusAccumulatedMsRef.current = 0;
+        const s = stateRef.current.settings;
+
+        if (cur.phase === 'work') {
+          const durationMinutes = Math.max(1, Math.round(cur.targetSeconds / 60));
+          recordCompletedFocusSession({
+            todoId: cur.todoId,
+            todoTitle: cur.todoTitle,
+            startedAtISO: cur.startedAtISO ?? new Date(nowMs - cur.targetSeconds * 1000).toISOString(),
+            durationMinutes,
+            mode: 'pomodoro',
+            completed: true
+          });
+
+          const nextCycle = cur.completedPomodorosInCycle + 1;
+          const isLongBreak = nextCycle % Math.max(2, s.pomodoroLongBreakInterval) === 0;
+          const breakKind: 'shortBreak' | 'longBreak' = isLongBreak ? 'longBreak' : 'shortBreak';
+          const breakMins = isLongBreak
+            ? s.pomodoroLongBreakMinutes
+            : s.pomodoroShortBreakMinutes;
+
+          if (s.playSoundOnReminder) {
+            playFocusCompleteChime();
+          }
+          void window.pulseNote.showNotification({
+            title: `🍅 番茄专注完成（${durationMinutes} 分钟）`,
+            body: `已完成「${cur.todoTitle}」一轮专注，建议休息 ${breakMins} 分钟`,
+            sound: s.playSoundOnReminder
+          });
+
+          if (s.pomodoroAutoStartBreak) {
+            const breakStartMs = Date.now();
+            focusRunningStartMsRef.current = breakStartMs;
+            focusAccumulatedMsRef.current = 0;
+            const autoState: FocusTimerState = {
+              ...cur,
+              phase: breakKind,
+              isRunning: true,
+              targetSeconds: Math.max(60, breakMins * 60),
+              elapsedSeconds: 0,
+              completedPomodorosInCycle: nextCycle,
+              startedAtISO: new Date(breakStartMs).toISOString()
+            };
+            focusTimerRef.current = autoState;
+            setFocusTimer(autoState);
+            showToast(`🍅 完成 ${durationMinutes} 分钟专注！已自动进入 ${breakMins} 分钟休息`);
+          } else {
+            const idleState: FocusTimerState = {
+              ...cur,
+              phase: 'idle',
+              isRunning: false,
+              elapsedSeconds: 0,
+              completedPomodorosInCycle: nextCycle,
+              startedAtISO: null
+            };
+            focusTimerRef.current = idleState;
+            setFocusTimer(idleState);
+            showToast(`🍅 完成 ${durationMinutes} 分钟专注（${cur.todoTitle}）`, {
+              label: `开始${isLongBreak ? '长' : '短'}休 (${breakMins}m)`,
+              onClick: () => startFocusBreak(breakKind)
+            });
+          }
+        } else {
+          // Break finished
+          if (s.playSoundOnReminder) {
+            playReminderChime();
+          }
+          void window.pulseNote.showNotification({
+            title: '休息结束 · 准备回到节奏',
+            body: '精力已恢复，点击开始下一轮番茄专注',
+            sound: s.playSoundOnReminder
+          });
+          const idleState: FocusTimerState = {
+            ...cur,
+            phase: 'idle',
+            isRunning: false,
+            elapsedSeconds: 0,
+            startedAtISO: null
+          };
+          focusTimerRef.current = idleState;
+          setFocusTimer(idleState);
+          const prevTodo = cur.todoId
+            ? stateRef.current.todos.find((t) => t.id === cur.todoId && !t.isDeleted) ?? null
+            : null;
+          showToast('休息结束，继续保持高效节奏！', {
+            label: '开始下一轮专注',
+            onClick: () => startFocusOnTodo(prevTodo)
+          });
+        }
+      } else if (elapsed !== cur.elapsedSeconds) {
+        setFocusTimer((prev) => ({ ...prev, elapsedSeconds: elapsed }));
+      }
+    };
+
+    const timer = window.setInterval(tick, 500);
+    window.addEventListener('focus', tick);
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', tick);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [
+    focusTimer.isRunning,
+    focusTimer.phase,
+    recordCompletedFocusSession,
+    startFocusBreak,
+    startFocusOnTodo,
+    showToast
+  ]);
+
   const value: AppContextValue = {
     loaded,
     clockNow,
@@ -2526,6 +3106,10 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     addTodo,
     toggleTodoCompletion,
     updateTodo,
+    addTodoSubtask,
+    toggleTodoSubtask,
+    updateTodoSubtaskTitle,
+    deleteTodoSubtask,
     deleteTodo,
     restoreTodo,
     permanentlyDeleteTodo,
@@ -2579,7 +3163,19 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     activeUnlockNotice,
     dismissUnlockNotice,
     togglePinAchievement,
-    markAllAchievementsSeen
+    markAllAchievementsSeen,
+    focusSessions,
+    activeFocusSessions,
+    todayFocusSummary,
+    focusTimer,
+    startFocusOnTodo,
+    startFocusBreak,
+    pauseFocusTimer,
+    resumeFocusTimer,
+    completeFocusSessionNow,
+    discardFocusTimer,
+    bindFocusTodo,
+    deleteFocusSession
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

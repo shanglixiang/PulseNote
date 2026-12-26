@@ -12,6 +12,40 @@ export const PRIORITY_META: Record<
 
 export type TaskScope = 'daily' | 'weekly';
 
+export type RecurrenceFrequency = 'none' | 'daily' | 'weekdays' | 'weekly' | 'monthly';
+
+export interface TaskRecurrence {
+  frequency: Exclude<RecurrenceFrequency, 'none'>;
+  /** Repeat every N days / weeks / months (default 1, clamped 1..30). */
+  interval: number;
+  /** Optional end date (YYYY-MM-DD or ISO-8601) after which no new instances spawn. */
+  endDate?: string | null;
+  /** Shared series identifier across spawned instances of the same recurring task. */
+  seriesId?: string | null;
+}
+
+export interface TodoSubtask {
+  id: string;
+  title: string;
+  isCompleted: boolean;
+}
+
+export type FocusSessionMode = 'pomodoro' | 'stopwatch';
+
+export interface FocusSession {
+  id: string;
+  todoId?: string | null;
+  todoTitle: string;
+  tags: string[];
+  startedAt: string; // ISO-8601
+  endedAt: string; // ISO-8601
+  durationMinutes: number;
+  mode: FocusSessionMode;
+  completed: boolean;
+  note?: string;
+  isDeleted?: boolean;
+}
+
 export type RepeatRule =
   | 'none'
   | 'hourly:1'
@@ -104,6 +138,11 @@ export interface TodoItem {
   reminder?: ReminderConfig | null;
   isPinned: boolean;
   isDeleted: boolean;
+  recurrence?: TaskRecurrence | null;
+  recurrenceNextId?: string | null;
+  subtasks?: TodoSubtask[];
+  focusMinutes?: number;
+  pomodoroCount?: number;
 }
 
 export type NoteKind = 'dailyLog' | 'weeklySummary' | 'quickNote';
@@ -338,6 +377,13 @@ export interface AppSettings {
   aiCustomPrompt: string;
   defaultReportTemplate: ReportTemplateId;
   customReportTemplate: string;
+
+  // Pomodoro focus timer defaults
+  pomodoroWorkMinutes: number;
+  pomodoroShortBreakMinutes: number;
+  pomodoroLongBreakMinutes: number;
+  pomodoroLongBreakInterval: number;
+  pomodoroAutoStartBreak: boolean;
 }
 
 export function defaultSettings(): AppSettings {
@@ -403,7 +449,13 @@ export function defaultSettings(): AppSettings {
     aiDefaultStyle: 'polish',
     aiCustomPrompt: '',
     defaultReportTemplate: 'standard',
-    customReportTemplate: ''
+    customReportTemplate: '',
+
+    pomodoroWorkMinutes: 25,
+    pomodoroShortBreakMinutes: 5,
+    pomodoroLongBreakMinutes: 15,
+    pomodoroLongBreakInterval: 4,
+    pomodoroAutoStartBreak: false
   };
 }
 
@@ -498,6 +550,7 @@ export interface WorkspaceSnapshot {
   tags: TagItem[];
   customDayMarks?: Record<string, CustomDayMark>;
   achievements?: AchievementState;
+  focusSessions?: FocusSession[];
   updatedAt: string;
 }
 
@@ -557,6 +610,40 @@ export interface MonthActivitySummary {
   daySummaries: Record<string, DayActivitySummary>;
 }
 
+export function normalizeTaskRecurrence(raw: unknown): TaskRecurrence | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const freq = obj.frequency;
+  if (freq !== 'daily' && freq !== 'weekdays' && freq !== 'weekly' && freq !== 'monthly') {
+    return null;
+  }
+  const n = Number(obj.interval ?? 1);
+  const interval = Number.isFinite(n) ? Math.min(30, Math.max(1, Math.round(n))) : 1;
+  return {
+    frequency: freq,
+    interval,
+    ...(obj.endDate ? { endDate: String(obj.endDate) } : {}),
+    ...(obj.seriesId ? { seriesId: String(obj.seriesId) } : {})
+  };
+}
+
+export function normalizeSubtasks(raw: unknown): TodoSubtask[] {
+  if (!Array.isArray(raw)) return [];
+  const out: TodoSubtask[] = [];
+  for (const entry of raw) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const title = String(obj.title ?? '').trim();
+    if (!title) continue;
+    out.push({
+      id: String(obj.id ?? crypto.randomUUID()),
+      title,
+      isCompleted: Boolean(obj.isCompleted)
+    });
+  }
+  return out;
+}
+
 /**
  * Losslessly normalizes snapshots saved by either the Swift macOS app or the Electron desktop app.
  */
@@ -599,7 +686,20 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
             }
           : null,
         isPinned: Boolean(t.isPinned),
-        isDeleted: Boolean(t.isDeleted)
+        isDeleted: Boolean(t.isDeleted),
+        ...(normalizeTaskRecurrence(t.recurrence)
+          ? { recurrence: normalizeTaskRecurrence(t.recurrence) }
+          : {}),
+        ...(t.recurrenceNextId ? { recurrenceNextId: String(t.recurrenceNextId) } : {}),
+        ...(normalizeSubtasks(t.subtasks).length > 0
+          ? { subtasks: normalizeSubtasks(t.subtasks) }
+          : {}),
+        ...(Number(t.focusMinutes) > 0
+          ? { focusMinutes: Math.max(0, Math.round(Number(t.focusMinutes))) }
+          : {}),
+        ...(Number(t.pomodoroCount) > 0
+          ? { pomodoroCount: Math.max(0, Math.floor(Number(t.pomodoroCount))) }
+          : {})
       };
     });
 
@@ -649,6 +749,28 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
 
   const achievements = normalizeAchievementState(obj.achievements);
 
+  const rawFocusSessions = Array.isArray(obj.focusSessions) ? obj.focusSessions : [];
+  const focusSessions: FocusSession[] = rawFocusSessions
+    .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === 'object'))
+    .map((s) => {
+      const duration = Math.max(1, Math.round(Number(s.durationMinutes ?? 1)));
+      const startedAt = String(s.startedAt ?? new Date().toISOString());
+      const endedAt = String(s.endedAt ?? startedAt);
+      return {
+        id: String(s.id ?? crypto.randomUUID()),
+        todoId: s.todoId ? String(s.todoId) : null,
+        todoTitle: String(s.todoTitle ?? '自由专注'),
+        tags: Array.isArray(s.tags) ? s.tags.map(String).filter(Boolean) : [],
+        startedAt,
+        endedAt,
+        durationMinutes: Number.isFinite(duration) ? duration : 1,
+        mode: s.mode === 'stopwatch' ? 'stopwatch' : 'pomodoro',
+        completed: Boolean(s.completed ?? true),
+        ...(s.note ? { note: String(s.note) } : {}),
+        ...(s.isDeleted ? { isDeleted: true } : {})
+      };
+    });
+
   return {
     schemaVersion: Number(obj.schemaVersion ?? 1),
     todos,
@@ -656,6 +778,7 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
     tags: tags.length > 0 ? tags : DEFAULT_TAGS,
     customDayMarks,
     ...(achievements ? { achievements } : {}),
+    ...(focusSessions.length > 0 ? { focusSessions } : {}),
     updatedAt: String(obj.updatedAt ?? new Date().toISOString())
   };
 }
@@ -726,5 +849,16 @@ export function normalizeSettings(raw: unknown): AppSettings {
   merged.aiCustomPrompt = typeof merged.aiCustomPrompt === 'string' ? merged.aiCustomPrompt : '';
   merged.customReportTemplate =
     typeof merged.customReportTemplate === 'string' ? merged.customReportTemplate : '';
+
+  const clampInt = (v: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, Math.round(n)));
+  };
+  merged.pomodoroWorkMinutes = clampInt(merged.pomodoroWorkMinutes, 25, 5, 90);
+  merged.pomodoroShortBreakMinutes = clampInt(merged.pomodoroShortBreakMinutes, 5, 1, 30);
+  merged.pomodoroLongBreakMinutes = clampInt(merged.pomodoroLongBreakMinutes, 15, 5, 60);
+  merged.pomodoroLongBreakInterval = clampInt(merged.pomodoroLongBreakInterval, 4, 2, 8);
+  merged.pomodoroAutoStartBreak = Boolean(merged.pomodoroAutoStartBreak);
   return merged;
 }

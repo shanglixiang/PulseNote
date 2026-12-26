@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Calendar, Check, ExternalLink, Plus, Power, RefreshCw, RotateCcw, X } from 'lucide-react';
+import { Calendar, Check, ExternalLink, Plus, Power, RefreshCw, Repeat, RotateCcw, X } from 'lucide-react';
 import { PRIORITY_META, PriorityLevel } from '../shared/types';
 import { dayKey, weekKey } from '../shared/dateHelpers';
 import {
@@ -8,6 +8,7 @@ import {
   parseQuickCapture,
   resolveQuickSchedule
 } from '../shared/nlpDate';
+import { recurrenceSummaryText } from '../shared/recurrence';
 import {
   filterTrayPendingTodos,
   resolveTrayQuickAddDefaults,
@@ -141,7 +142,8 @@ export const TrayPopoverApp: React.FC = () => {
       priority: parsed.priority,
       tags: parsed.tags,
       dueDate,
-      reminder
+      reminder,
+      recurrence: parsed.recurrence
     });
 
     if (scope === 'daily' && dayKey(effectiveTargetDate) !== dayKey(now)) {
@@ -212,20 +214,36 @@ export const TrayPopoverApp: React.FC = () => {
             <Plus size={15} />
           </button>
         </div>
-        {schedulePreview && liveParsed.dateResult && (
+        {((schedulePreview && liveParsed.dateResult) || liveParsed.recurrence) && (
           <div className="nlp-preview-row" style={{ marginTop: 0 }}>
-            <span className="nlp-chip">
-              <Calendar size={11} />
-              <span>{schedulePreview}</span>
-              <button
-                type="button"
-                className="nlp-chip-close"
-                onClick={() => setIgnoreParsedDate(true)}
-                title="忽略识别的时间"
-              >
-                <X size={10} />
-              </button>
-            </span>
+            {liveParsed.recurrence && (
+              <span className="nlp-chip nlp-chip-recurrence">
+                <Repeat size={11} />
+                <span>重复：{recurrenceSummaryText(liveParsed.recurrence)}</span>
+                <button
+                  type="button"
+                  className="nlp-chip-close"
+                  onClick={() => setIgnoreParsedDate(true)}
+                  title="忽略识别的重复与时间"
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            )}
+            {schedulePreview && liveParsed.dateResult && (
+              <span className="nlp-chip">
+                <Calendar size={11} />
+                <span>{schedulePreview}</span>
+                <button
+                  type="button"
+                  className="nlp-chip-close"
+                  onClick={() => setIgnoreParsedDate(true)}
+                  title="忽略识别的时间"
+                >
+                  <X size={10} />
+                </button>
+              </span>
+            )}
           </div>
         )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>

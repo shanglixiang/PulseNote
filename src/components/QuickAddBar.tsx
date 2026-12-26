@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Bell, Calendar, Plus, X } from 'lucide-react';
-import { PRIORITY_META, PriorityLevel, TaskScope } from '../shared/types';
+import { Bell, Calendar, Plus, Repeat, X } from 'lucide-react';
+import { PRIORITY_META, PriorityLevel, RecurrenceFrequency, TaskRecurrence, TaskScope } from '../shared/types';
 import { dayKey } from '../shared/dateHelpers';
 import {
   describeQuickSchedule,
   parseQuickCapture,
   resolveQuickSchedule
 } from '../shared/nlpDate';
+import { RECURRENCE_PRESETS, recurrenceSummaryText } from '../shared/recurrence';
 import { useApp } from '../store/AppContext';
 import { DateTimePicker } from './DateTimePicker';
 import { TagPicker } from './TagPicker';
@@ -33,6 +34,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   const [dueDate, setDueDate] = useState<Date | null>(null);
   const [autoRemindBeforeDue, setAutoRemindBeforeDue] = useState(true);
   const [customRemindDate, setCustomRemindDate] = useState<Date | null>(null);
+  const [manualRecurrence, setManualRecurrence] = useState<RecurrenceFrequency>('none');
   const [selectedTags, setSelectedTags] = useState<string[]>(presetTags);
   const [expanded, setExpanded] = useState(false);
   const [ignoreParsedDate, setIgnoreParsedDate] = useState(false);
@@ -124,6 +126,11 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
       };
     }
 
+    const effectiveRecurrence: TaskRecurrence | null =
+      manualRecurrence !== 'none'
+        ? { frequency: manualRecurrence, interval: 1 }
+        : parsed.recurrence;
+
     addTodo({
       title: parsed.title,
       scope,
@@ -132,7 +139,8 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
       tags: mergedTags,
       dueDate: effectiveDueDate,
       parentWeeklyTodoID,
-      reminder
+      reminder,
+      recurrence: effectiveRecurrence
     });
 
     if (scope === 'daily' && dayKey(effectiveTargetDate) !== dayKey(targetDate)) {
@@ -142,6 +150,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
     setTitle('');
     setDueDate(null);
     setCustomRemindDate(null);
+    setManualRecurrence('none');
     setPriority(1);
     setSelectedTags(presetTags);
     setIgnoreParsedDate(false);
@@ -174,20 +183,36 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
         </button>
       </div>
 
-      {schedulePreview && liveParsed.dateResult && (
+      {((schedulePreview && liveParsed.dateResult) || liveParsed.recurrence) && (
         <div className="nlp-preview-row">
-          <span className="nlp-chip">
-            <Calendar size={11} />
-            <span>已识别：{schedulePreview}</span>
-            <button
-              type="button"
-              className="nlp-chip-close"
-              onClick={() => setIgnoreParsedDate(true)}
-              title="忽略识别的时间，作为普通文字保留"
-            >
-              <X size={10} />
-            </button>
-          </span>
+          {liveParsed.recurrence && (
+            <span className="nlp-chip nlp-chip-recurrence">
+              <Repeat size={11} />
+              <span>重复：{recurrenceSummaryText(liveParsed.recurrence)}</span>
+              <button
+                type="button"
+                className="nlp-chip-close"
+                onClick={() => setIgnoreParsedDate(true)}
+                title="忽略识别的重复与时间，作为普通文字保留"
+              >
+                <X size={10} />
+              </button>
+            </span>
+          )}
+          {schedulePreview && liveParsed.dateResult && (
+            <span className="nlp-chip">
+              <Calendar size={11} />
+              <span>已识别：{schedulePreview}</span>
+              <button
+                type="button"
+                className="nlp-chip-close"
+                onClick={() => setIgnoreParsedDate(true)}
+                title="忽略识别的时间，作为普通文字保留"
+              >
+                <X size={10} />
+              </button>
+            </span>
+          )}
         </div>
       )}
 
@@ -233,6 +258,19 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
             icon="clock"
             compact
           />
+
+          <select
+            className={`chip-select${manualRecurrence !== 'none' ? ' active' : ''}`}
+            value={manualRecurrence}
+            onChange={(e) => setManualRecurrence(e.target.value as RecurrenceFrequency)}
+            title="重复周期"
+          >
+            {RECURRENCE_PRESETS.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.value === 'none' ? '不重复' : `重复：${p.shortLabel}`}
+              </option>
+            ))}
+          </select>
 
           <TagPicker selectedTags={selectedTags} onChange={setSelectedTags} />
 

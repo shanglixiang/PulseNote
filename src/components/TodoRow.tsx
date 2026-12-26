@@ -1,7 +1,22 @@
-import React from 'react';
-import { Bell, Check, CornerDownRight, FileText, Pin, Trash2 } from 'lucide-react';
+import React, { useState } from 'react';
+import {
+  Bell,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CornerDownRight,
+  FileText,
+  ListChecks,
+  Pin,
+  Play,
+  Repeat,
+  Timer,
+  Trash2
+} from 'lucide-react';
 import { PRIORITY_META, TodoItem } from '../shared/types';
 import { shortDateTime } from '../shared/dateHelpers';
+import { formatFocusMinutes } from '../shared/focusEngine';
+import { recurrenceSummaryText } from '../shared/recurrence';
 import { getEffectiveReminderISO } from '../shared/reminderEngine';
 import { hexToRgba, resolveTodoTintColor } from '../shared/tint';
 import { useApp } from '../store/AppContext';
@@ -21,6 +36,7 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
       selectedTodoId,
       setSelectedTodoId,
       toggleTodoCompletion,
+      toggleTodoSubtask,
       updateTodo,
       deleteTodo,
       requestConfirm,
@@ -28,8 +44,12 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
       todoById,
       tagByName,
       settings,
-      weeklyProgressFor
+      weeklyProgressFor,
+      focusTimer,
+      startFocusOnTodo
     } = useApp();
+
+    const [subtasksExpanded, setSubtasksExpanded] = useState(false);
 
     const isSelected = selectedTodoId === item.id;
     const priorityMeta = PRIORITY_META[item.priority];
@@ -42,12 +62,23 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
         : undefined;
 
     const weeklyProgress = item.scope === 'weekly' ? weeklyProgressFor(item.id) : null;
+    const subtasks = item.subtasks ?? [];
+    const subtaskCompletedCount = subtasks.filter((st) => st.isCompleted).length;
+    const isFocusingThis =
+      focusTimer.phase !== 'idle' &&
+      focusTimer.phase !== 'shortBreak' &&
+      focusTimer.phase !== 'longBreak' &&
+      focusTimer.todoId === item.id;
 
     const hasMeta =
       !compact &&
       (item.priority >= 2 ||
         Boolean(item.dueDate) ||
         Boolean(item.reminder?.isEnabled) ||
+        Boolean(item.recurrence) ||
+        subtasks.length > 0 ||
+        (item.focusMinutes ?? 0) > 0 ||
+        isFocusingThis ||
         item.tags.length > 0 ||
         Boolean(parentWeekly) ||
         Boolean(weeklyProgress && weeklyProgress.total > 0) ||
@@ -152,6 +183,67 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
                 </span>
               )}
 
+              {item.recurrence && (
+                <span
+                  className="badge"
+                  style={{ background: 'rgba(139, 92, 246, 0.15)', color: '#8b5cf6' }}
+                  title={`重复周期：${recurrenceSummaryText(item.recurrence)}`}
+                >
+                  <Repeat size={10} />
+                  {recurrenceSummaryText(item.recurrence)}
+                </span>
+              )}
+
+              {subtasks.length > 0 && (
+                <button
+                  type="button"
+                  className="badge todo-subtask-pill"
+                  style={{
+                    background:
+                      subtaskCompletedCount === subtasks.length
+                        ? 'rgba(16, 185, 129, 0.16)'
+                        : 'var(--bg-pill)',
+                    color:
+                      subtaskCompletedCount === subtasks.length
+                        ? '#10b981'
+                        : 'var(--text-secondary)'
+                  }}
+                  title={subtasksExpanded ? '收起子任务清单' : '展开子任务清单'}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSubtasksExpanded((v) => !v);
+                  }}
+                >
+                  <ListChecks size={10} />
+                  {subtaskCompletedCount}/{subtasks.length}
+                  {subtasksExpanded ? <ChevronDown size={10} /> : <ChevronRight size={10} />}
+                </button>
+              )}
+
+              {isFocusingThis && (
+                <span
+                  className="badge focus-live-pill"
+                  style={{ background: 'rgba(244, 63, 94, 0.18)', color: '#f43f5e' }}
+                >
+                  <Timer size={10} /> 专注中
+                </span>
+              )}
+
+              {!isFocusingThis && (item.focusMinutes ?? 0) > 0 && (
+                <span
+                  className="badge"
+                  style={{ background: 'rgba(244, 63, 94, 0.12)', color: '#e11d48' }}
+                  title={
+                    item.pomodoroCount
+                      ? `累计专注 ${formatFocusMinutes(item.focusMinutes!)}（${item.pomodoroCount} 个番茄）`
+                      : `累计专注 ${formatFocusMinutes(item.focusMinutes!)}`
+                  }
+                >
+                  <Timer size={10} />
+                  {formatFocusMinutes(item.focusMinutes!, true)}
+                </span>
+              )}
+
               {parentWeekly && (
                 <span
                   className="badge"
@@ -186,10 +278,38 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
               )}
             </div>
           )}
+
+          {!compact && subtasksExpanded && subtasks.length > 0 && (
+            <div className="todo-inline-subtasks" onClick={(e) => e.stopPropagation()}>
+              {subtasks.map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  className={`todo-inline-subtask-item${st.isCompleted ? ' done' : ''}`}
+                  onClick={() => toggleTodoSubtask(item.id, st.id)}
+                >
+                  <span className={`subtask-mini-box${st.isCompleted ? ' checked' : ''}`}>
+                    {st.isCompleted && <Check size={9} strokeWidth={3} />}
+                  </span>
+                  <span className="todo-inline-subtask-title">{st.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Overlay quick actions — zero layout reflow on hover */}
         <div className="todo-hover-actions" onClick={(e) => e.stopPropagation()}>
+          {!item.isCompleted && (
+            <button
+              type="button"
+              className={`todo-action-btn${isFocusingThis ? ' active' : ''}`}
+              title={isFocusingThis ? '正在专注此项' : '开启番茄专注'}
+              onClick={() => startFocusOnTodo(item)}
+            >
+              <Play size={12.5} />
+            </button>
+          )}
           <button
             type="button"
             className={`todo-action-btn${item.isPinned ? ' active' : ''}`}

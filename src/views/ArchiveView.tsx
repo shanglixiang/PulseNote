@@ -26,6 +26,7 @@ import {
   renderReportFromTemplate,
   ReportPeriodSpec
 } from '../shared/reportEngine';
+import { formatFocusMinutes } from '../shared/focusEngine';
 import { useApp } from '../store/AppContext';
 import { MarkdownEditor } from '../components/MarkdownEditor';
 
@@ -37,6 +38,7 @@ export const ArchiveView: React.FC = () => {
     archiveWeeks,
     activeTodos,
     activeNotes,
+    activeFocusSessions,
     tagByName,
     settings,
     setSelectedWeekAnchor,
@@ -83,8 +85,8 @@ export const ArchiveView: React.FC = () => {
   }, [periodKind, year, month, quarter]);
 
   const periodData = useMemo(
-    () => collectPeriodReportData(periodSpec, activeTodos, activeNotes),
-    [periodSpec, activeTodos, activeNotes]
+    () => collectPeriodReportData(periodSpec, activeTodos, activeNotes, activeFocusSessions),
+    [periodSpec, activeTodos, activeNotes, activeFocusSessions]
   );
 
   // Suggest best matching template when switching period type
@@ -444,10 +446,16 @@ export const ArchiveView: React.FC = () => {
                 </div>
 
                 <div className="report-kpi-card">
-                  <div className="report-kpi-label">活跃工作记录</div>
-                  <div className="report-kpi-value">{periodData.stats.activeDays} 天</div>
+                  <div className="report-kpi-label">活跃记录与深度专注</div>
+                  <div className="report-kpi-value">
+                    {periodData.stats.focusTotalMinutes > 0
+                      ? formatFocusMinutes(periodData.stats.focusTotalMinutes, true)
+                      : `${periodData.stats.activeDays} 天`}
+                  </div>
                   <div className="report-kpi-sub">
-                    日志 {periodData.stats.loggedDays} 篇 · 周报 {periodData.stats.weeklySummaryCount} 篇
+                    {periodData.stats.focusTotalMinutes > 0
+                      ? `活跃 ${periodData.stats.activeDays} 天 · ${periodData.stats.focusPomodoroCount} 番茄 · ${periodData.stats.loggedDays} 篇日志`
+                      : `日志 ${periodData.stats.loggedDays} 篇 · 周报 ${periodData.stats.weeklySummaryCount} 篇`}
                   </div>
                 </div>
 

@@ -10,10 +10,12 @@ import {
   Layers,
   RefreshCw,
   Sun,
+  Timer,
   Trophy
 } from 'lucide-react';
 import { DEADLINE_URGENCY_META, DeadlineUrgency } from '../shared/types';
 import { ACHIEVEMENT_TIER_META } from '../shared/achievements';
+import { formatFocusMinutes } from '../shared/focusEngine';
 import {
   chineseFullDate,
   dayKey,
@@ -46,7 +48,9 @@ export const HomeDashboardView: React.FC = () => {
     triggerWebDAVSync,
     settings,
     isSyncing,
-    achievementOverview
+    achievementOverview,
+    todayFocusSummary,
+    startFocusOnTodo
   } = useApp();
 
   const [onlyWithDeadline, setOnlyWithDeadline] = useState(false);
@@ -119,6 +123,21 @@ export const HomeDashboardView: React.FC = () => {
         </div>
 
         <div className="no-drag" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => startFocusOnTodo(todayAllUnfinished[0] ?? null)}
+            title={
+              todayAllUnfinished[0]
+                ? `立即专注：${todayAllUnfinished[0].title}`
+                : '开启一轮自由番茄专注'
+            }
+          >
+            <Timer size={13} color="#f43f5e" />
+            {todayFocusSummary.totalMinutes > 0
+              ? `今日专注 ${formatFocusMinutes(todayFocusSummary.totalMinutes, true)}`
+              : '番茄专注'}
+          </button>
           <button type="button" className="btn btn-sm" onClick={previewMorningBriefing}>
             <BellRing size={13} /> 预览早间简报
           </button>

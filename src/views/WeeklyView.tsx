@@ -55,6 +55,7 @@ export const WeeklyView: React.FC = () => {
     setPreferredWeeklyTab,
     activeTodos,
     activeNotes,
+    activeFocusSessions,
     settings,
     sortTodosForDashboard,
     weeklySummaryFor,
@@ -125,7 +126,12 @@ export const WeeklyView: React.FC = () => {
 
   const handleAIPolishWeek = async () => {
     if (aiPolishing) return;
-    const data = collectPeriodReportData({ kind: 'weekly', anchorDate: selectedWeekAnchor }, activeTodos, activeNotes);
+    const data = collectPeriodReportData(
+      { kind: 'weekly', anchorDate: selectedWeekAnchor },
+      activeTodos,
+      activeNotes,
+      activeFocusSessions
+    );
     const baseDraft =
       summaryContent.trim() ||
       renderReportFromTemplate(data, templateId, settings.customReportTemplate);

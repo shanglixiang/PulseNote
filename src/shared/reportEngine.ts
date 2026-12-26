@@ -1,10 +1,16 @@
 import {
   AIReportStyle,
+  FocusSession,
   PRIORITY_META,
   ReportTemplateId,
   TodoItem,
   WorkNote
 } from './types';
+import {
+  FocusTagBreakdown,
+  formatFocusMinutes,
+  summarizeFocusSessions
+} from './focusEngine';
 import {
   chineseFullDate,
   dayKey,
@@ -52,6 +58,10 @@ export interface PeriodReportStats {
   weeklySummaryCount: number;
   tagBreakdown: PeriodTagStat[];
   monthlyCounts: MonthlyOutputBucket[];
+  focusTotalMinutes: number;
+  focusSessionCount: number;
+  focusPomodoroCount: number;
+  focusByTag: FocusTagBreakdown[];
 }
 
 export interface PeriodReportData {
@@ -104,7 +114,9 @@ export const CUSTOM_TEMPLATE_PLACEHOLDERS: Array<{ token: string; desc: string }
   { token: '{{byTag}}', desc: '按 #标签分组的全部已完成事项' },
   { token: '{{dailyLogs}}', desc: '周期内每日工作日志摘录' },
   { token: '{{weeklySummaries}}', desc: '周期内已撰写的周总结摘要' },
-  { token: '{{unfinished}}', desc: '未完成 / 待延续事项列表' }
+  { token: '{{unfinished}}', desc: '未完成 / 待延续事项列表' },
+  { token: '{{focusTotal}}', desc: '周期累计深度专注时长（如 6 小时 15 分钟）' },
+  { token: '{{focusStats}}', desc: '专注投入与按标签耗时分布摘要' }
 ];
 
 function effectiveDoneDate(t: TodoItem): Date {
@@ -181,7 +193,8 @@ function inRange(d: Date, startMs: number, endMs: number): boolean {
 export function collectPeriodReportData(
   spec: ReportPeriodSpec,
   todos: TodoItem[],
-  notes: WorkNote[]
+  notes: WorkNote[],
+  focusSessions: FocusSession[] = []
 ): PeriodReportData {
   const bounds = resolvePeriodBounds(spec);
   const startMs = startOfDay(bounds.startDate).getTime();
@@ -288,6 +301,8 @@ export function collectPeriodReportData(
     }
   }
 
+  const focusSummary = summarizeFocusSessions(focusSessions, startMs, endMs);
+
   return {
     kind: spec.kind,
     title: bounds.title,
@@ -314,7 +329,11 @@ export function collectPeriodReportData(
       loggedDays: dailyLogs.length,
       weeklySummaryCount: weeklySummaries.length,
       tagBreakdown,
-      monthlyCounts
+      monthlyCounts,
+      focusTotalMinutes: focusSummary.totalMinutes,
+      focusSessionCount: focusSummary.sessionCount,
+      focusPomodoroCount: focusSummary.pomodoroCount,
+      focusByTag: focusSummary.byTag
     }
   };
 }
@@ -323,9 +342,11 @@ function formatTodoLine(item: TodoItem, boldTitle = false): string {
   const meta = PRIORITY_META[item.priority];
   const badge = meta.isImportant ? `[${meta.title}] ` : '';
   const tags = item.tags.length > 0 ? ' ' + item.tags.map((t) => `#${t}`).join(' ') : '';
+  const focusHint =
+    (item.focusMinutes ?? 0) > 0 ? `（专注 ${formatFocusMinutes(item.focusMinutes!, true)}）` : '';
   const titleText = boldTitle ? `**${item.title}**` : item.title;
   const noteLine = item.notes.trim() ? `\n  - ${item.notes.trim().replace(/\r?\n/g, ' ')}` : '';
-  return `- [x] ${badge}${titleText}${tags}${noteLine}`;
+  return `- [x] ${badge}${titleText}${tags}${focusHint}${noteLine}`;
 }
 
 function renderWeeklyCompletedBlock(data: PeriodReportData): string {
@@ -448,9 +469,25 @@ function renderStatsLine(data: PeriodReportData): string {
   ];
   if (s.weeklyTotal > 0) parts.push(`周重点达成率 **${s.weeklyCompletionRate}%**`);
   if (s.highPriorityCompleted > 0) parts.push(`高优先级交付 **${s.highPriorityCompleted}** 项`);
+  if (s.focusTotalMinutes > 0) {
+    const pomSuffix = s.focusPomodoroCount > 0 ? `/${s.focusPomodoroCount} 番茄` : '';
+    parts.push(`深度专注 **${formatFocusMinutes(s.focusTotalMinutes)}**${pomSuffix}`);
+  }
   parts.push(`活跃 **${s.activeDays}** 天`);
   if (s.unfinishedCount > 0) parts.push(`待延续 **${s.unfinishedCount}** 项`);
   return parts.join(' · ');
+}
+
+function renderFocusStatsText(data: PeriodReportData): string {
+  const s = data.stats;
+  if (s.focusTotalMinutes <= 0) return '本周期暂无专注计时记录';
+  const base = `累计深度专注 **${formatFocusMinutes(s.focusTotalMinutes)}**（${s.focusPomodoroCount} 个番茄，共 ${s.focusSessionCount} 次）`;
+  const topTags = s.focusByTag.slice(0, 4);
+  if (topTags.length === 0) return base;
+  const dist = topTags
+    .map((t) => `${t.name} ${formatFocusMinutes(t.minutes, true)}(${t.percent}%)`)
+    .join('、');
+  return `${base}；按方向分布：${dist}`;
 }
 
 function renderTagSummaryText(data: PeriodReportData): string {
@@ -482,7 +519,9 @@ export function renderReportFromTemplate(
       '{{byTag}}': renderByTagBlock(data),
       '{{dailyLogs}}': renderDailyLogsBlock(data),
       '{{weeklySummaries}}': renderWeeklySummariesBlock(data),
-      '{{unfinished}}': renderUnfinishedBlock(data)
+      '{{unfinished}}': renderUnfinishedBlock(data),
+      '{{focusTotal}}': formatFocusMinutes(data.stats.focusTotalMinutes),
+      '{{focusStats}}': renderFocusStatsText(data)
     };
     let rendered = rawTpl;
     for (const [token, val] of Object.entries(vars)) {
@@ -579,6 +618,11 @@ export function renderReportFromTemplate(
       `| 周重点达成率 | **${s.weeklyTotal > 0 ? `${s.weeklyCompletionRate}%` : '—'}** |`,
       `| 高优先级交付（P0/P1） | **${s.highPriorityCompleted}** 项 |`,
       `| 活跃记录天数 | **${s.activeDays}** 天（工作日志 ${s.loggedDays} 篇 · 周报 ${s.weeklySummaryCount} 篇） |`,
+      ...(s.focusTotalMinutes > 0
+        ? [
+            `| 深度专注投入 | **${formatFocusMinutes(s.focusTotalMinutes)}**（${s.focusPomodoroCount} 个番茄 · 共 ${s.focusSessionCount} 次） |`
+          ]
+        : []),
       `| 主要精力分布 | ${renderTagSummaryText(data)} |`,
       ''
     ];
@@ -693,6 +737,9 @@ export function buildAIReportMessages(
     `报告标题：${data.title}`,
     `统计周期：${data.rangeText}`,
     `量化事实：完成总数 ${data.stats.totalCompleted} 项（周重点 ${data.stats.weeklyCompleted}/${data.stats.weeklyTotal}，日待办 ${data.stats.dailyCompleted}，高优 ${data.stats.highPriorityCompleted}，活跃 ${data.stats.activeDays} 天，未完成 ${data.stats.unfinishedCount} 项）`,
+    ...(data.stats.focusTotalMinutes > 0
+      ? [`专注投入：${renderFocusStatsText(data).replace(/\*\*/g, '')}`]
+      : []),
     `标签分布：${renderTagSummaryText(data)}`
   ].join('\n');
 

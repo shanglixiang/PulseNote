@@ -46,7 +46,12 @@ export const EDITABLE_SETTINGS_KEYS = [
   'aiDefaultStyle',
   'aiCustomPrompt',
   'defaultReportTemplate',
-  'customReportTemplate'
+  'customReportTemplate',
+  'pomodoroWorkMinutes',
+  'pomodoroShortBreakMinutes',
+  'pomodoroLongBreakMinutes',
+  'pomodoroLongBreakInterval',
+  'pomodoroAutoStartBreak'
 ] as const satisfies ReadonlyArray<keyof AppSettings>;
 
 export const SYNC_SETTINGS_KEYS = [
@@ -127,6 +132,18 @@ export function sanitizeSettingsDraft(draft: AppSettings): Partial<AppSettings> 
     } else if (key === 'webDAVAutoSyncMinutes') {
       const n = Number(raw);
       patch[key] = (Number.isFinite(n) ? Math.min(120, Math.max(0, Math.round(n))) : 0) as never;
+    } else if (key === 'pomodoroWorkMinutes') {
+      const n = Number(raw);
+      patch[key] = (Number.isFinite(n) ? Math.min(90, Math.max(5, Math.round(n))) : 25) as never;
+    } else if (key === 'pomodoroShortBreakMinutes') {
+      const n = Number(raw);
+      patch[key] = (Number.isFinite(n) ? Math.min(30, Math.max(1, Math.round(n))) : 5) as never;
+    } else if (key === 'pomodoroLongBreakMinutes') {
+      const n = Number(raw);
+      patch[key] = (Number.isFinite(n) ? Math.min(60, Math.max(5, Math.round(n))) : 15) as never;
+    } else if (key === 'pomodoroLongBreakInterval') {
+      const n = Number(raw);
+      patch[key] = (Number.isFinite(n) ? Math.min(8, Math.max(2, Math.round(n))) : 4) as never;
     } else {
       patch[key] = raw as never;
     }

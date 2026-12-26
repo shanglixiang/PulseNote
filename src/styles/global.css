@@ -3393,3 +3393,254 @@ button.ach-heat-cell:not(:disabled):hover {
   font-size: 11px;
   color: var(--text-muted);
 }
+
+/* ===== Recurrence NLP Chip, Checklist Subtasks & Pomodoro Focus Timer ===== */
+.nlp-chip-recurrence {
+  background: rgba(139, 92, 246, 0.14);
+  border-color: rgba(139, 92, 246, 0.36);
+  color: #7c3aed;
+}
+
+:root[data-theme='dark'] .nlp-chip-recurrence {
+  background: rgba(167, 139, 250, 0.18);
+  border-color: rgba(167, 139, 250, 0.4);
+  color: #c4b5fd;
+}
+
+.todo-subtask-pill {
+  cursor: pointer;
+  border: none;
+  transition: opacity 0.12s ease, transform 0.12s ease;
+}
+
+.todo-subtask-pill:hover {
+  opacity: 0.85;
+}
+
+.todo-inline-subtasks {
+  margin-top: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.todo-inline-subtask-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text-primary);
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.todo-inline-subtask-item.done .todo-inline-subtask-title {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.subtask-mini-box {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.5px solid var(--border-strong, var(--border));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: #fff;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.subtask-mini-box.checked {
+  background: #10b981;
+  border-color: #10b981;
+}
+
+.inspector-subtask-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: 7px;
+  background: var(--bg-input);
+}
+
+.inspector-subtask-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.inspector-subtask-input.done {
+  text-decoration: line-through;
+  color: var(--text-muted);
+}
+
+.inspector-subtask-del {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  color: var(--text-muted);
+  opacity: 0.65;
+  cursor: pointer;
+}
+
+.inspector-subtask-del:hover {
+  opacity: 1;
+  color: #ef4444;
+  background: rgba(239, 68, 68, 0.12);
+}
+
+.inspector-focus-summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border-radius: 9px;
+  background: rgba(244, 63, 94, 0.09);
+  border: 1px solid rgba(244, 63, 94, 0.25);
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+@keyframes pn-pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.focus-live-pill {
+  animation: pn-pulse-soft 1.8s ease-in-out infinite;
+}
+
+.focus-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 16px;
+  background: var(--bg-card);
+  border-bottom: 1px solid var(--border);
+  box-shadow: inset 3px 0 0 var(--focus-color, #f43f5e);
+  flex-shrink: 0;
+}
+
+.focus-strip-left {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+}
+
+.focus-strip-ring {
+  flex-shrink: 0;
+}
+
+.focus-strip-clock {
+  font-size: 14px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+}
+
+.focus-strip-task {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+  text-align: left;
+}
+
+.focus-strip-task:hover {
+  color: var(--text-primary);
+  text-decoration: underline;
+}
+
+.focus-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.focus-cockpit-clock-wrap {
+  position: relative;
+  width: 176px;
+  height: 176px;
+  margin: 4px auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.focus-cockpit-clock-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.focus-cockpit-time {
+  font-size: 34px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  color: var(--text-primary);
+  line-height: 1.1;
+}
+
+.focus-cockpit-phase {
+  font-size: 12px;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+.focus-session-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.focus-session-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.focus-session-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
