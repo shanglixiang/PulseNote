@@ -34,6 +34,9 @@ npm test
 # 构建前端静态资源
 npm run build
 
+# 打包当前平台安装包（自动输出到 dist/）
+npm run dist
+
 # 打包 macOS 安装镜像 (.dmg)
 npm run dist:mac
 
@@ -41,9 +44,9 @@ npm run dist:mac
 npm run dist:win
 ```
 
-打包产物位于 `src-tauri/target/release/bundle/` 目录：
-- macOS：`src-tauri/target/release/bundle/dmg/PulseNote_<version>_aarch64.dmg`
-- Windows：`src-tauri/target/release/bundle/nsis/PulseNote_<version>_x64-setup.exe`
+打包完成后，安装包会自动归集到项目根目录的 `dist/` 下（同时保留 Tauri 原始构建目录 `src-tauri/target/release/bundle/`）：
+- macOS：`dist/PulseNote_<version>_aarch64.dmg`
+- Windows：`dist/PulseNote_<version>_x64-setup.exe`
 
 ## 数据存储与兼容性
 

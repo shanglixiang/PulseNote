@@ -7,7 +7,8 @@ import {
   RepeatRule,
   TaskScope
 } from '../shared/types';
-import { addingDays, dateAt, weekKey } from '../shared/dateHelpers';
+import { addingDays, dateAt, shortDateTime, weekKey } from '../shared/dateHelpers';
+import { getEffectiveReminderISO } from '../shared/reminderEngine';
 import { useApp } from '../store/AppContext';
 import { DeadlineBadge, TagPill } from './Badges';
 import { DateTimePicker } from './DateTimePicker';
@@ -66,10 +67,15 @@ export const TodoInspector: React.FC = () => {
     const defaultTime = item.dueDate
       ? new Date(Math.max(Date.now() + 60_000, Date.parse(item.dueDate) - 30 * 60_000))
       : new Date(Date.now() + 60 * 60_000);
+    const existingMs = item.reminder?.remindAt ? Date.parse(item.reminder.remindAt) : Number.NaN;
+    const nextRemindAt =
+      !Number.isNaN(existingMs) && existingMs > Date.now()
+        ? item.reminder!.remindAt
+        : defaultTime.toISOString();
     updateTodo(item.id, {
       reminder: {
         isEnabled: true,
-        remindAt: item.reminder?.remindAt || defaultTime.toISOString(),
+        remindAt: nextRemindAt,
         repeatRule: item.reminder?.repeatRule ?? 'none',
         useStrongAlert: item.reminder?.useStrongAlert ?? true,
         snoozedUntil: null,
@@ -434,71 +440,83 @@ export const TodoInspector: React.FC = () => {
             </button>
           </div>
 
-          {item.reminder?.isEnabled && (
-            <>
-              <DateTimePicker
-                value={new Date(item.reminder.remindAt)}
-                onChange={(d) => {
-                  if (!d) return;
-                  updateTodo(item.id, {
-                    reminder: {
-                      ...item.reminder!,
-                      remindAt: d.toISOString(),
-                      snoozedUntil: null
-                    }
-                  });
-                }}
-                mode="datetime"
-                icon="clock"
-                allowClear={false}
-                placeholder="选择提醒时间"
-              />
-
-              <select
-                className="select"
-                value={item.reminder.repeatRule}
-                onChange={(e) =>
-                  updateTodo(item.id, {
-                    reminder: { ...item.reminder!, repeatRule: e.target.value as RepeatRule }
-                  })
-                }
-              >
-                {REPEAT_RULE_PRESETS.map((p) => (
-                  <option key={p.value} value={p.value}>
-                    {p.title}
-                  </option>
-                ))}
-              </select>
-
-              <div className="switch-row" style={{ marginTop: 2 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                  桌面置顶强提醒弹窗
-                </span>
-                <button
-                  type="button"
-                  className={`switch${item.reminder.useStrongAlert ? ' on' : ''}`}
-                  onClick={() =>
+          {item.reminder?.isEnabled && (() => {
+            const effectiveISO = getEffectiveReminderISO(item.reminder);
+            const effectiveDate = effectiveISO ? new Date(effectiveISO) : new Date(item.reminder.remindAt);
+            const isTemporarilySnoozed = Boolean(item.reminder.snoozedUntil);
+            return (
+              <>
+                <DateTimePicker
+                  value={effectiveDate}
+                  onChange={(d) => {
+                    if (!d) return;
                     updateTodo(item.id, {
                       reminder: {
                         ...item.reminder!,
-                        useStrongAlert: !item.reminder!.useStrongAlert
+                        remindAt: d.toISOString(),
+                        snoozedUntil: null,
+                        lastTriggeredAt: null
                       }
+                    });
+                  }}
+                  mode="datetime"
+                  icon="clock"
+                  allowClear={false}
+                  placeholder="选择提醒时间"
+                />
+
+                {isTemporarilySnoozed && (
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                    已临时推迟本次提醒（常规周期：{shortDateTime(new Date(item.reminder.remindAt))}）
+                  </div>
+                )}
+
+                <select
+                  className="select"
+                  value={item.reminder.repeatRule}
+                  onChange={(e) =>
+                    updateTodo(item.id, {
+                      reminder: { ...item.reminder!, repeatRule: e.target.value as RepeatRule }
                     })
                   }
                 >
-                  <span className="switch-knob" />
-                </button>
-              </div>
+                  {REPEAT_RULE_PRESETS.map((p) => (
+                    <option key={p.value} value={p.value}>
+                      {p.title}
+                    </option>
+                  ))}
+                </select>
 
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => previewTodoAlert(item)}
-              >
-                立即预览桌面弹窗效果
-              </button>
-            </>
-          )}
+                <div className="switch-row" style={{ marginTop: 2 }}>
+                  <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
+                    桌面置顶强提醒弹窗
+                  </span>
+                  <button
+                    type="button"
+                    className={`switch${item.reminder.useStrongAlert ? ' on' : ''}`}
+                    onClick={() =>
+                      updateTodo(item.id, {
+                        reminder: {
+                          ...item.reminder!,
+                          useStrongAlert: !item.reminder!.useStrongAlert
+                        }
+                      })
+                    }
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => previewTodoAlert(item)}
+                >
+                  立即预览桌面弹窗效果
+                </button>
+              </>
+            );
+          })()}
         </div>
 
         {/* Delete */}

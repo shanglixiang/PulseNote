@@ -5,18 +5,45 @@ import { getDeadlineSummaryText } from '../shared/dateHelpers';
 
 export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => {
   const [payload, setPayload] = useState<ReminderAlertPayload | null>(null);
+  const [actionSent, setActionSent] = useState(false);
 
   useEffect(() => {
     document.documentElement.classList.add('transparent-mode');
     document.body.classList.add('transparent-mode');
-    // Match system theme for HUD card
-    const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-    document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+
+    const applyThemeFromSettings = (appearanceMode: string, accentTheme: string) => {
+      const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+      const resolved =
+        appearanceMode === 'light' || appearanceMode === 'dark'
+          ? appearanceMode
+          : dark
+          ? 'dark'
+          : 'light';
+      document.documentElement.setAttribute('data-theme', resolved);
+      document.documentElement.setAttribute('data-accent', accentTheme || 'indigo');
+    };
+
+    applyThemeFromSettings('system', 'indigo');
+    void window.pulseNote
+      .loadWorkspace()
+      .then((res) => {
+        applyThemeFromSettings(res.settings.appearanceMode, res.settings.accentTheme);
+      })
+      .catch(() => {});
 
     void window.pulseNote.getPendingAlert(alertId).then((data) => {
       setPayload(data);
     });
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void window.pulseNote.dismissFloatingAlert(alertId);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+
     return () => {
+      window.removeEventListener('keydown', onKeyDown);
       document.documentElement.classList.remove('transparent-mode');
       document.body.classList.remove('transparent-mode');
     };
@@ -24,7 +51,17 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
 
   if (!payload) return null;
 
-  const dismiss = () => void window.pulseNote.dismissFloatingAlert(alertId);
+  const dismiss = () => {
+    if (actionSent) return;
+    setActionSent(true);
+    void window.pulseNote.dismissFloatingAlert(alertId);
+  };
+
+  const dispatchAction: typeof window.pulseNote.sendAlertAction = (action) => {
+    if (actionSent) return Promise.resolve();
+    setActionSent(true);
+    return window.pulseNote.sendAlertAction(action);
+  };
 
   if (payload.type === 'todo') {
     const todo = payload.todo;
@@ -75,8 +112,9 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              disabled={actionSent}
               onClick={() =>
-                void window.pulseNote.sendAlertAction({
+                void dispatchAction({
                   alertId,
                   kind: 'completeTodo',
                   todoId: todo.id
@@ -88,8 +126,9 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
             <button
               type="button"
               className="btn btn-sm"
+              disabled={actionSent}
               onClick={() =>
-                void window.pulseNote.sendAlertAction({
+                void dispatchAction({
                   alertId,
                   kind: 'snoozeTodo',
                   todoId: todo.id,
@@ -102,8 +141,9 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
             <button
               type="button"
               className="btn btn-sm"
+              disabled={actionSent}
               onClick={() =>
-                void window.pulseNote.sendAlertAction({
+                void dispatchAction({
                   alertId,
                   kind: 'snoozeTodo',
                   todoId: todo.id,
@@ -116,8 +156,9 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
             <button
               type="button"
               className="btn btn-sm"
+              disabled={actionSent}
               onClick={() =>
-                void window.pulseNote.sendAlertAction({
+                void dispatchAction({
                   alertId,
                   kind: 'openMain',
                   todoId: todo.id
@@ -196,9 +237,8 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
                 type="button"
                 className="btn btn-sm"
                 style={{ background: '#f59e0b', color: '#fff', border: 'none' }}
-                onClick={() =>
-                  void window.pulseNote.sendAlertAction({ alertId, kind: 'carryOverYesterday' })
-                }
+                disabled={actionSent}
+                onClick={() => void dispatchAction({ alertId, kind: 'carryOverYesterday' })}
               >
                 顺延昨日到今日
               </button>
@@ -206,8 +246,9 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
             <button
               type="button"
               className="btn btn-primary btn-sm"
+              disabled={actionSent}
               onClick={() =>
-                void window.pulseNote.sendAlertAction({ alertId, kind: 'openMain', section: 'home' })
+                void dispatchAction({ alertId, kind: 'openMain', section: 'home' })
               }
             >
               打开首页处理
@@ -243,9 +284,8 @@ export const FloatingAlertApp: React.FC<{ alertId: string }> = ({ alertId }) => 
           <button
             type="button"
             className="btn btn-primary btn-sm"
-            onClick={() =>
-              void window.pulseNote.sendAlertAction({ alertId, kind: 'generateWeeklySummary' })
-            }
+            disabled={actionSent}
+            onClick={() => void dispatchAction({ alertId, kind: 'generateWeeklySummary' })}
           >
             <Sparkles size={13} /> 一键生成周总结
           </button>

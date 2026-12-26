@@ -1,7 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Bell, Plus } from 'lucide-react';
 import { PRIORITY_META, PriorityLevel, TaskScope } from '../shared/types';
-import { extractInlineTags } from '../shared/typoraParser';
+import { parseQuickInput } from '../shared/typoraParser';
 import { useApp } from '../store/AppContext';
 import { DateTimePicker } from './DateTimePicker';
 import { TagPicker } from './TagPicker';
@@ -22,7 +22,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   presetTags = [],
   parentWeeklyTodoID = null
 }) => {
-  const { addTodo, activeTags, settings } = useApp();
+  const { addTodo, tagByName, settings } = useApp();
   const [title, setTitle] = useState('');
   const [priority, setPriority] = useState<PriorityLevel>(1);
   const [dueDate, setDueDate] = useState<Date | null>(null);
@@ -31,18 +31,22 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
   const [selectedTags, setSelectedTags] = useState<string[]>(presetTags);
   const [expanded, setExpanded] = useState(false);
 
+  const presetTagsKey = presetTags.join('\u0000');
+  useEffect(() => {
+    setSelectedTags(presetTags);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [presetTagsKey]);
+
   const handleSubmit = (e?: React.FormEvent) => {
     e?.preventDefault();
     const raw = title.trim();
     if (!raw) return;
 
-    const inlineTags = extractInlineTags(raw);
-    let cleanTitle = raw;
-    for (const t of inlineTags) cleanTitle = cleanTitle.split(`#${t}`).join('');
-    cleanTitle = cleanTitle.replace(/\s{2,}/g, ' ').trim();
-    if (!cleanTitle) return;
+    const parsed = parseQuickInput(raw, priority);
+    if (!parsed.title) return;
 
-    const mergedTags = [...new Set([...selectedTags, ...inlineTags])];
+    const mergedTags = [...new Set([...selectedTags, ...parsed.tags])];
+    const finalPriority = parsed.priority;
 
     let reminder = null;
     if (customRemindDate) {
@@ -50,11 +54,11 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
         isEnabled: true,
         remindAt: customRemindDate.toISOString(),
         repeatRule: 'none' as const,
-        useStrongAlert: priority >= 2 || settings.importantDefaultStrongAlert,
+        useStrongAlert: finalPriority >= 2 || settings.importantDefaultStrongAlert,
         snoozedUntil: null,
         lastTriggeredAt: null
       };
-    } else if (dueDate && autoRemindBeforeDue) {
+    } else if (dueDate && autoRemindBeforeDue && dueDate.getTime() > Date.now()) {
       const remindMs = Math.max(Date.now() + 60_000, dueDate.getTime() - 30 * 60_000);
       reminder = {
         isEnabled: true,
@@ -67,10 +71,10 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
     }
 
     addTodo({
-      title: cleanTitle,
+      title: parsed.title,
       scope,
       targetDate,
-      priority,
+      priority: finalPriority,
       tags: mergedTags,
       dueDate,
       parentWeeklyTodoID,
@@ -81,6 +85,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
     setDueDate(null);
     setCustomRemindDate(null);
     setPriority(1);
+    setSelectedTags(presetTags);
   };
 
   return (
@@ -91,12 +96,18 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
           className="quick-add-input"
           value={title}
           onFocus={() => setExpanded(true)}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setExpanded(false);
+              (e.currentTarget as HTMLInputElement).blur();
+            }
+          }}
           onChange={(e) => setTitle(e.target.value)}
           placeholder={
             placeholder ??
             (scope === 'weekly'
-              ? '添加本周重点 / 跟进事项（支持 #标签，回车添加）...'
-              : '添加今日待办（支持 #标签，回车添加）...')
+              ? '添加本周重点（支持 #标签、!紧急 / !重要，回车添加）...'
+              : '添加今日待办（支持 #标签、!紧急 / !重要，回车添加）...')
           }
         />
         <button type="submit" className="btn btn-primary btn-sm" disabled={!title.trim()}>
@@ -150,7 +161,7 @@ export const QuickAddBar: React.FC<QuickAddBarProps> = ({
           <TagPicker selectedTags={selectedTags} onChange={setSelectedTags} />
 
           {selectedTags.map((tagName) => {
-            const tObj = activeTags.find((x) => x.name === tagName);
+            const tObj = tagByName.get(tagName);
             return (
               <TagPill
                 key={tagName}

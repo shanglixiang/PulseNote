@@ -1,5 +1,12 @@
 import { PriorityLevel, TaskScope, TodoItem, WorkNote } from './types';
-import { dayKey, parseCompactDate, parseDayKey, shortDateTime, startOfDay, weekKey } from './dateHelpers';
+import {
+  dayKey,
+  explicitDateTime,
+  parseCompactDate,
+  parseDayKey,
+  startOfDay,
+  weekKey
+} from './dateHelpers';
 
 export interface TyporaImportResult {
   importedTodos: TodoItem[];
@@ -24,39 +31,78 @@ export function extractInlineTags(text: string): string[] {
   return ordered;
 }
 
-function parseTodoDecorations(raw: string): { title: string; priority: PriorityLevel; tags: string[] } {
-  let text = raw.trim();
-  let priority: PriorityLevel = 1;
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
 
-  if (text.includes('[紧急]') || text.includes('[P0]') || text.includes('🔥') || text.includes('!!!')) {
+/**
+ * Strips `#tag` tokens cleanly without letting a shorter tag prefix (e.g. `#开发`)
+ * corrupt a longer tag (e.g. `#开发文档`).
+ */
+export function stripInlineTags(raw: string, tags: string[]): string {
+  let text = raw;
+  const byLongest = [...tags].sort((a, b) => b.length - a.length);
+  for (const tag of byLongest) {
+    const re = new RegExp(`(^|\\s)#${escapeRegex(tag)}(?=$|\\s|[，。、,;；!?！？)])`, 'g');
+    text = text.replace(re, '$1');
+  }
+  return text.replace(/\s{2,}/g, ' ').trim();
+}
+
+/**
+ * Parses quick-add input for inline `#tags` and optional priority shorthands
+ * (`!p0` / `!紧急` / `[紧急]`, `!p1` / `!重要` / `[重要]`, `!p3` / `!普通`).
+ */
+export function parseQuickInput(
+  raw: string,
+  fallbackPriority: PriorityLevel
+): { title: string; priority: PriorityLevel; tags: string[]; prioritySpecified: boolean } {
+  let text = raw.trim();
+  let priority: PriorityLevel = fallbackPriority;
+  let prioritySpecified = false;
+
+  if (/(?:^|\s)(?:!p0|!紧急|\[紧急\]|\[P0\]|!!!)(?=$|\s)/i.test(text) || text.includes('🔥')) {
     priority = 3;
-    for (const token of ['[紧急]', '[P0]', '🔥', '!!!']) text = text.split(token).join('');
-  } else if (text.includes('[重要]') || text.includes('[P1]') || text.includes('❗️') || text.includes('!!')) {
+    prioritySpecified = true;
+    text = text
+      .replace(/(?:^|\s)(?:!p0|!紧急|\[紧急\]|\[P0\]|!!!)(?=$|\s)/gi, ' ')
+      .replace(/🔥/g, ' ');
+  } else if (/(?:^|\s)(?:!p1|!重要|\[重要\]|\[P1\]|!!)(?=$|\s)/i.test(text) || text.includes('❗️')) {
     priority = 2;
-    for (const token of ['[重要]', '[P1]', '❗️', '!!']) text = text.split(token).join('');
-  } else if (text.includes('[普通]') || text.includes('[P3]')) {
+    prioritySpecified = true;
+    text = text
+      .replace(/(?:^|\s)(?:!p1|!重要|\[重要\]|\[P1\]|!!)(?=$|\s)/gi, ' ')
+      .replace(/❗️/g, ' ');
+  } else if (/(?:^|\s)(?:!p3|!普通|\[普通\]|\[P3\])(?=$|\s)/i.test(text)) {
     priority = 0;
-    for (const token of ['[普通]', '[P3]']) text = text.split(token).join('');
+    prioritySpecified = true;
+    text = text.replace(/(?:^|\s)(?:!p3|!普通|\[普通\]|\[P3\])(?=$|\s)/gi, ' ');
   }
 
   const tags = extractInlineTags(text);
-  for (const tag of tags) {
-    text = text.split(`#${tag}`).join('');
-  }
+  const title = stripInlineTags(text, tags);
+  return { title, priority, tags, prioritySpecified };
+}
 
-  const title = text.replace(/\s{2,}/g, ' ').trim();
-  return { title, priority, tags };
+function parseTodoDecorations(raw: string): { title: string; priority: PriorityLevel; tags: string[] } {
+  const parsed = parseQuickInput(raw, 1);
+  return { title: parsed.title, priority: parsed.priority, tags: parsed.tags };
 }
 
 export function extractTodosFromMarkdown(markdown: string, scope: TaskScope, targetDate: Date): TodoItem[] {
   const items: TodoItem[] = [];
   let currentSectionTag: string | null = null;
+  let inCodeFence = false;
   const targetISO = startOfDay(targetDate).toISOString();
   const nowISO = new Date().toISOString();
 
   for (const rawLine of markdown.split(/\r?\n/)) {
     const line = rawLine.trim();
-    if (!line) continue;
+    if (/^```|^~~~/.test(line)) {
+      inCodeFence = !inCodeFence;
+      continue;
+    }
+    if (inCodeFence || !line) continue;
 
     if (line.startsWith('#')) {
       const heading = line.replace(/^#+\s*/, '').trim();
@@ -209,7 +255,7 @@ export function parseSingleTyporaMarkdown(
 function formatTodoLine(item: TodoItem): string {
   const check = item.isCompleted ? 'x' : ' ';
   const pTag = item.priority === 3 ? '[紧急] ' : item.priority === 2 ? '[重要] ' : '';
-  const duePart = item.dueDate ? ` (截止 ${shortDateTime(new Date(item.dueDate))})` : '';
+  const duePart = item.dueDate ? ` (截止 ${explicitDateTime(new Date(item.dueDate))})` : '';
   const tagsPart = item.tags.length > 0 ? ' ' + item.tags.map((t) => `#${t}`).join(' ') : '';
   let line = `- [${check}] ${pTag}${item.title}${duePart}${tagsPart}`;
   if (item.notes.trim()) {

@@ -69,10 +69,101 @@ fn show_or_focus_main(app: &AppHandle, navigate: Option<NavigatePayload>) {
         let _ = win.set_focus();
         if let Some(nav) = navigate {
             if nav.section.is_some() || nav.todo_id.is_some() {
-                let _ = win.emit("window:navigateMain", nav);
+                let _ = app.emit_to("main", "window:navigateMain", nav);
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn disable_macos_app_nap() {
+    use objc2_foundation::{ns_string, NSActivityOptions, NSProcessInfo};
+    let process_info = NSProcessInfo::processInfo();
+    let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep;
+    let reason = ns_string!("PulseNote background reminder scheduler");
+    let activity = process_info.beginActivityWithOptions_reason(options, reason);
+    std::mem::forget(activity);
+}
+
+#[cfg(target_os = "macos")]
+fn configure_macos_main_webview(win: &tauri::WebviewWindow) {
+    let _ = win.with_webview(|webview| unsafe {
+        use objc2::runtime::AnyObject;
+        use objc2::{msg_send, sel};
+
+        let wk_webview = webview.inner() as *mut AnyObject;
+        if wk_webview.is_null() {
+            return;
+        }
+
+        // Prevent WKWebView from suspending JS timers/tasks when hidden or occluded (macOS 14+)
+        let config: *mut AnyObject = msg_send![wk_webview, configuration];
+        if !config.is_null() {
+            let prefs: *mut AnyObject = msg_send![config, preferences];
+            if !prefs.is_null() {
+                let responds: bool =
+                    msg_send![prefs, respondsToSelector: sel!(setInactiveSchedulingPolicy:)];
+                if responds {
+                    // WKInactiveSchedulingPolicyNone = 2
+                    let _: () = msg_send![prefs, setInactiveSchedulingPolicy: 2isize];
+                }
+            }
+        }
+
+        // Disable window occlusion throttling so background reminders keep evaluating smoothly
+        let responds_occ: bool =
+            msg_send![wk_webview, respondsToSelector: sel!(_setWindowOcclusionDetectionEnabled:)];
+        if responds_occ {
+            let _: () = msg_send![wk_webview, _setWindowOcclusionDetectionEnabled: false];
+        }
+    });
+}
+
+fn present_alert_window(app: &AppHandle, win: &tauri::WebviewWindow, is_existing: bool) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = is_existing;
+        let win_clone = win.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Ok(ns_win_ptr) = win_clone.ns_window() {
+                if ns_win_ptr.is_null() {
+                    return;
+                }
+                unsafe {
+                    use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+                    let ns_window = &*(ns_win_ptr as *const NSWindow);
+                    ns_window.setLevel(NSStatusWindowLevel);
+                    ns_window.setCollectionBehavior(
+                        NSWindowCollectionBehavior::CanJoinAllSpaces
+                            | NSWindowCollectionBehavior::FullScreenAuxiliary
+                            | NSWindowCollectionBehavior::Stationary
+                            | NSWindowCollectionBehavior::IgnoresCycle,
+                    );
+                    ns_window.setHidesOnDeactivate(false);
+                    ns_window.setCanHide(false);
+                    ns_window.orderFrontRegardless();
+                }
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        let _ = win.set_always_on_top(true);
+        if is_existing {
+            let _ = win.show();
+        }
+    }
+}
+
+fn active_monitor_for_alerts(app: &AppHandle) -> Option<tauri::Monitor> {
+    if let Ok(cursor) = app.cursor_position() {
+        if let Ok(Some(mon)) = app.monitor_from_point(cursor.x, cursor.y) {
+            return Some(mon);
+        }
+    }
+    app.primary_monitor().ok().flatten()
 }
 
 fn toggle_tray_popover(app: &AppHandle, icon_rect: Rect) {
@@ -112,17 +203,27 @@ fn toggle_tray_popover(app: &AppHandle, icon_rect: Rect) {
 }
 
 fn position_tray_window(app: &AppHandle, win: &tauri::WebviewWindow, icon_rect: Rect) {
-    let scale = win.scale_factor().unwrap_or(1.0);
-    let pos = icon_rect.position.to_logical::<f64>(scale);
-    let size = icon_rect.size.to_logical::<f64>(scale);
+    let win_scale = win.scale_factor().unwrap_or(1.0);
+    let phys_pos = icon_rect.position.to_physical::<f64>(win_scale);
+    let monitor = app
+        .monitor_from_point(phys_pos.x, phys_pos.y)
+        .ok()
+        .flatten()
+        .or_else(|| active_monitor_for_alerts(app));
+
+    let m_scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(win_scale);
+    let pos = icon_rect.position.to_logical::<f64>(m_scale);
+    let size = icon_rect.size.to_logical::<f64>(m_scale);
     let win_w = 376.0;
     let win_h = 500.0;
 
     let mut x = pos.x + size.width / 2.0 - win_w / 2.0;
     let mut y = pos.y + size.height + 6.0;
 
-    if let Ok(Some(monitor)) = app.primary_monitor() {
-        let m_scale = monitor.scale_factor();
+    if let Some(monitor) = monitor {
         let wa = monitor.work_area();
         let wa_x = wa.position.x as f64 / m_scale;
         let wa_y = wa.position.y as f64 / m_scale;
@@ -147,16 +248,17 @@ fn reposition_alert_windows(app: &AppHandle, state: &AppLifecycleState) {
         Err(_) => return,
     };
 
-    let (wa_x, wa_y, wa_w) = if let Ok(Some(monitor)) = app.primary_monitor() {
+    let (wa_x, wa_y, wa_w, wa_h) = if let Some(monitor) = active_monitor_for_alerts(app) {
         let scale = monitor.scale_factor();
         let wa = monitor.work_area();
         (
             wa.position.x as f64 / scale,
             wa.position.y as f64 / scale,
             wa.size.width as f64 / scale,
+            wa.size.height as f64 / scale,
         )
     } else {
-        (0.0, 28.0, 1440.0)
+        (0.0, 28.0, 1440.0, 860.0)
     };
 
     let mut offset_y = wa_y + 18.0;
@@ -169,7 +271,9 @@ fn reposition_alert_windows(app: &AppHandle, state: &AppLifecycleState) {
                 .map(|s| LogicalSize::new(s.width as f64 / scale, s.height as f64 / scale))
                 .unwrap_or(LogicalSize::new(416.0, 235.0));
             let x = (wa_x + wa_w - size.width - 18.0).max(wa_x + 12.0);
-            let _ = win.set_position(LogicalPosition::new(x, offset_y));
+            let max_y = (wa_y + wa_h - size.height - 12.0).max(wa_y + 18.0);
+            let clamped_y = offset_y.min(max_y);
+            let _ = win.set_position(LogicalPosition::new(x, clamped_y));
             offset_y += size.height + 10.0;
         }
     }
@@ -287,14 +391,26 @@ fn show_floating_alert(
 
     let label = alert_window_label(&id);
     if let Some(existing) = app.get_webview_window(&label) {
-        let _ = existing.show();
         reposition_alert_windows(&app, &state);
+        present_alert_window(&app, &existing, true);
         return Ok(());
     }
 
+    let (init_x, init_y) = if let Some(monitor) = active_monitor_for_alerts(&app) {
+        let scale = monitor.scale_factor();
+        let wa = monitor.work_area();
+        let wa_x = wa.position.x as f64 / scale;
+        let wa_y = wa.position.y as f64 / scale;
+        let wa_w = wa.size.width as f64 / scale;
+        ((wa_x + wa_w - 416.0 - 18.0).max(wa_x + 12.0), wa_y + 18.0)
+    } else {
+        (1006.0, 46.0)
+    };
+
     let url = format!("index.html#alert/{}", id);
-    let win = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+    let builder = WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
         .title("轻笺提醒")
+        .position(init_x, init_y)
         .inner_size(416.0, height)
         .decorations(false)
         .transparent(true)
@@ -304,7 +420,10 @@ fn show_floating_alert(
         .skip_taskbar(!cfg!(target_os = "macos"))
         .visible_on_all_workspaces(true)
         .focused(false)
-        .visible(true)
+        .visible(!cfg!(target_os = "macos"));
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+    let win = builder
         .build()
         .map_err(|e| format!("创建强提醒弹窗失败: {e}"))?;
 
@@ -324,6 +443,7 @@ fn show_floating_alert(
     });
 
     reposition_alert_windows(&app, &state);
+    present_alert_window(&app, &win, false);
     Ok(())
 }
 
@@ -347,12 +467,26 @@ fn dismiss_floating_alert(
 }
 
 #[tauri::command]
-fn get_pending_alert(state: State<'_, AppLifecycleState>, alert_id: String) -> Option<Value> {
-    state
+fn get_pending_alert(
+    app: AppHandle,
+    state: State<'_, AppLifecycleState>,
+    alert_id: String,
+) -> Option<Value> {
+    let payload = state
         .pending_alerts
         .lock()
         .ok()
-        .and_then(|map| map.get(&alert_id).cloned())
+        .and_then(|map| map.get(&alert_id).cloned());
+    #[cfg(target_os = "macos")]
+    if payload.is_some() {
+        let label = alert_window_label(&alert_id);
+        if let Some(win) = app.get_webview_window(&label) {
+            present_alert_window(&app, &win, true);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = app;
+    payload
 }
 
 #[tauri::command]
@@ -361,9 +495,10 @@ fn send_alert_action(
     state: State<'_, AppLifecycleState>,
     action: Value,
 ) {
-    if let Some(alert_id) = action.get("alertId").and_then(|v| v.as_str()) {
-        dismiss_floating_alert(app.clone(), state, alert_id.to_string());
-    }
+    let alert_id = action
+        .get("alertId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
 
     if action.get("kind").and_then(|v| v.as_str()) == Some("openMain") {
         let nav = NavigatePayload {
@@ -376,12 +511,18 @@ fn send_alert_action(
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
         };
+        if let Some(id) = alert_id {
+            dismiss_floating_alert(app.clone(), state, id);
+        }
         show_or_focus_main(&app, Some(nav));
         return;
     }
 
-    if let Some(main_win) = app.get_webview_window("main") {
-        let _ = main_win.emit("alert:actionFromHud", action);
+    // Emit to main window before dismissing the HUD so the action is reliably delivered
+    let _ = app.emit_to("main", "alert:actionFromHud", action);
+
+    if let Some(id) = alert_id {
+        dismiss_floating_alert(app.clone(), state, id);
     }
 }
 
@@ -415,8 +556,8 @@ fn broadcast_state_update(app: AppHandle, sender_label: String, payload: Value) 
         if target == sender_label {
             continue;
         }
-        if let Some(win) = app.get_webview_window(target) {
-            let _ = win.emit("sync:stateUpdate", payload.clone());
+        if app.get_webview_window(target).is_some() {
+            let _ = app.emit_to(target, "sync:stateUpdate", payload.clone());
         }
     }
 }
@@ -515,9 +656,7 @@ fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
         "menu_open_main" => show_or_focus_main(app_handle, None),
         "menu_check_updates" => {
             show_or_focus_main(app_handle, None);
-            if let Some(win) = app_handle.get_webview_window("main") {
-                let _ = win.emit("app:openUpdateCheck", ());
-            }
+            let _ = app_handle.emit_to("main", "app:openUpdateCheck", ());
         }
         "menu_quit" => {
             let st = app_handle.state::<AppLifecycleState>();
@@ -556,15 +695,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
             "tray_open_main" => show_or_focus_main(app_handle, None),
             "tray_morning" => {
-                if let Some(win) = app_handle.get_webview_window("main") {
-                    let _ = win.emit("app:triggerMorningBriefing", ());
-                }
+                let _ = app_handle.emit_to("main", "app:triggerMorningBriefing", ());
             }
             "tray_check_updates" => {
                 show_or_focus_main(app_handle, None);
-                if let Some(win) = app_handle.get_webview_window("main") {
-                    let _ = win.emit("app:openUpdateCheck", ());
-                }
+                let _ = app_handle.emit_to("main", "app:openUpdateCheck", ());
             }
             "tray_quit" => {
                 let st = app_handle.state::<AppLifecycleState>();
@@ -610,6 +745,7 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             {
+                disable_macos_app_nap();
                 let _ = setup_macos_menu(handle);
             }
 
@@ -617,6 +753,9 @@ pub fn run() {
 
             // Hide main window to tray instead of quitting unless user explicitly chose Quit
             if let Some(main_win) = app.get_webview_window("main") {
+                #[cfg(target_os = "macos")]
+                configure_macos_main_webview(&main_win);
+
                 let app_handle = handle.clone();
                 let win_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
@@ -630,10 +769,25 @@ pub fn run() {
                 });
             }
 
+            // Native background ticker so scheduled reminders fire on time even when the main
+            // WebView is hidden, minimized, or occluded behind other apps.
+            let ticker_handle = handle.clone();
+            std::thread::spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                let st = ticker_handle.state::<AppLifecycleState>();
+                if st.is_quitting.load(Ordering::SeqCst) {
+                    break;
+                }
+                if ticker_handle.get_webview_window("main").is_some() {
+                    let _ = ticker_handle.emit_to("main", "reminder:tick", ());
+                }
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             storage::load_raw_workspace,
+            storage::read_workspace_at_folder,
             storage::save_workspace_json,
             storage::save_settings_json,
             storage::read_markdown_files,

@@ -66,9 +66,10 @@ export function weekKey(date: Date = new Date()): string {
 
 export function weekNumber(date: Date = new Date()): number {
   const fri = fridayOfWeek(date);
-  const yearStart = new Date(fri.getFullYear(), 0, 1);
-  const diffDays = Math.floor((startOfDay(fri).getTime() - yearStart.getTime()) / 86400000);
-  return Math.floor((diffDays + yearStart.getDay()) / 7) + 1;
+  const yearStartUtc = Date.UTC(fri.getFullYear(), 0, 1);
+  const friUtc = Date.UTC(fri.getFullYear(), fri.getMonth(), fri.getDate());
+  const dayOfYear = Math.round((friUtc - yearStartUtc) / 86_400_000) + 1;
+  return Math.ceil(dayOfYear / 7);
 }
 
 export function weekRangeText(date: Date = new Date()): string {
@@ -156,6 +157,11 @@ export function shortDateTime(date: Date, reference: Date = new Date()): string 
   return `${shortDate(date, reference)} ${timeOnly(date)}`;
 }
 
+/** Explicit, permanent date-time string (YYYY-MM-DD HH:mm) safe for Markdown exports. */
+export function explicitDateTime(date: Date): string {
+  return `${dayKey(date)} ${timeOnly(date)}`;
+}
+
 export function dateAt(hour: number, minute: number, on: Date = new Date()): Date {
   return new Date(on.getFullYear(), on.getMonth(), on.getDate(), hour, minute, 0, 0);
 }
@@ -205,6 +211,54 @@ export function nextRepeatDate(rule: RepeatRule, after: Date): Date | null {
     case 'weekly':
       return addingWeeks(1, after);
   }
+}
+
+/**
+ * Computes the next repeating reminder timestamp strictly after `now`,
+ * preserving the original `scheduled` HH:mm wall-clock slot for daily / weekdays / weekly rules
+ * so waking from laptop sleep never causes permanent clock drift.
+ */
+export function nextAnchoredRepeatDate(
+  rule: RepeatRule,
+  scheduled: Date | null,
+  now: Date
+): Date | null {
+  if (rule === 'none') return null;
+  if (rule === 'hourly:1' || rule === 'hourly:2' || !scheduled || Number.isNaN(scheduled.getTime())) {
+    return nextRepeatDate(rule, now);
+  }
+
+  const h = scheduled.getHours();
+  const m = scheduled.getMinutes();
+
+  if (rule === 'daily') {
+    let candidate = dateAt(h, m, now);
+    if (candidate.getTime() <= now.getTime()) {
+      candidate = dateAt(h, m, addingDays(1, now));
+    }
+    return candidate;
+  }
+
+  if (rule === 'weekdays') {
+    let candidate = dateAt(h, m, now);
+    if (candidate.getTime() <= now.getTime()) {
+      candidate = dateAt(h, m, addingDays(1, now));
+    }
+    while (candidate.getDay() === 0 || candidate.getDay() === 6) {
+      candidate = dateAt(h, m, addingDays(1, candidate));
+    }
+    return candidate;
+  }
+
+  // 'weekly': preserve scheduled weekday & HH:mm
+  const targetWd = scheduled.getDay();
+  const todayWd = now.getDay();
+  let deltaDays = (targetWd - todayWd + 7) % 7;
+  let candidate = dateAt(h, m, addingDays(deltaDays, now));
+  if (candidate.getTime() <= now.getTime()) {
+    candidate = dateAt(h, m, addingDays(7, candidate));
+  }
+  return candidate;
 }
 
 export function getDeadlineUrgency(item: TodoItem, reference: Date = new Date()): DeadlineUrgency | null {

@@ -2,6 +2,7 @@ import React from 'react';
 import { Bell, Check, CornerDownRight, FileText, Pin, Trash2 } from 'lucide-react';
 import { PRIORITY_META, TodoItem } from '../shared/types';
 import { shortDateTime } from '../shared/dateHelpers';
+import { getEffectiveReminderISO } from '../shared/reminderEngine';
 import { hexToRgba, resolveTodoTintColor } from '../shared/tint';
 import { useApp } from '../store/AppContext';
 import { DeadlineBadge, PriorityBadge, TagPill } from './Badges';
@@ -16,13 +17,15 @@ interface TodoRowProps {
 export const TodoRow: React.FC<TodoRowProps> = React.memo(
   ({ item, showScopeBadge = false, compact = false, onSelect }) => {
     const {
+      clockNow,
       selectedTodoId,
       setSelectedTodoId,
       toggleTodoCompletion,
       updateTodo,
       deleteTodo,
       activeTags,
-      activeTodos,
+      todoById,
+      tagByName,
       settings,
       weeklyProgressFor
     } = useApp();
@@ -34,7 +37,7 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
 
     const parentWeekly =
       item.scope === 'daily' && item.parentWeeklyTodoID
-        ? activeTodos.find((t) => t.id === item.parentWeeklyTodoID)
+        ? todoById.get(item.parentWeeklyTodoID)
         : undefined;
 
     const weeklyProgress = item.scope === 'weekly' ? weeklyProgressFor(item.id) : null;
@@ -75,15 +78,19 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
     const handleQuickRemind = (e: React.MouseEvent) => {
       e.stopPropagation();
       const target = new Date(Date.now() + 60 * 60_000).toISOString();
+      const existingMs = item.reminder?.remindAt ? Date.parse(item.reminder.remindAt) : Number.NaN;
+      const nextRemindAt =
+        !Number.isNaN(existingMs) && existingMs > Date.now() ? item.reminder!.remindAt : target;
       updateTodo(item.id, {
         reminder: item.reminder?.isEnabled
-          ? { ...item.reminder, isEnabled: false }
+          ? { ...item.reminder, isEnabled: false, snoozedUntil: null }
           : {
               isEnabled: true,
-              remindAt: item.reminder?.remindAt || target,
+              remindAt: nextRemindAt,
               repeatRule: item.reminder?.repeatRule ?? 'none',
               useStrongAlert: true,
-              snoozedUntil: null
+              snoozedUntil: null,
+              lastTriggeredAt: null
             }
       });
     };
@@ -129,7 +136,7 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
                 </span>
               )}
               <PriorityBadge priority={item.priority} compact />
-              <DeadlineBadge item={item} />
+              <DeadlineBadge item={item} reference={clockNow} />
 
               {item.reminder?.isEnabled && (
                 <span
@@ -137,7 +144,10 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
                   style={{ background: 'rgba(79, 109, 245, 0.16)', color: 'var(--accent)' }}
                 >
                   <Bell size={10} />
-                  {shortDateTime(new Date(item.reminder.snoozedUntil || item.reminder.remindAt))}
+                  {shortDateTime(
+                    new Date(getEffectiveReminderISO(item.reminder) || item.reminder.remindAt),
+                    clockNow
+                  )}
                 </span>
               )}
 
@@ -164,7 +174,7 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
               )}
 
               {item.tags.map((tagName) => {
-                const tagObj = activeTags.find((t) => t.name === tagName);
+                const tagObj = tagByName.get(tagName);
                 return <TagPill key={tagName} name={tagName} colorHex={tagObj?.colorHex} />;
               })}
 

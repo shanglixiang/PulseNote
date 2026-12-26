@@ -6,11 +6,14 @@ import {
   CalendarDays,
   CheckCircle2,
   Clock,
+  Flame,
   Layers,
   RefreshCw,
-  Sun
+  Sun,
+  Trophy
 } from 'lucide-react';
 import { DEADLINE_URGENCY_META, DeadlineUrgency } from '../shared/types';
+import { ACHIEVEMENT_TIER_META } from '../shared/achievements';
 import {
   chineseFullDate,
   dayKey,
@@ -25,12 +28,16 @@ import {
 import { useApp } from '../store/AppContext';
 import { QuickAddBar } from '../components/QuickAddBar';
 import { TodoRow } from '../components/TodoRow';
+import { AchievementIcon } from '../components/AchievementIcon';
 
 const URGENCY_ORDER: DeadlineUrgency[] = ['overdue', 'imminent', 'dueToday', 'dueSoon', 'upcoming'];
 
 export const HomeDashboardView: React.FC = () => {
   const {
+    clockNow,
     activeTodos,
+    todayPendingCount,
+    thisWeekPendingCount,
     yesterdayUnfinishedTodos,
     carryOverYesterdayTodos,
     sortTodosForDashboard,
@@ -38,12 +45,13 @@ export const HomeDashboardView: React.FC = () => {
     previewMorningBriefing,
     triggerWebDAVSync,
     settings,
-    isSyncing
+    isSyncing,
+    achievementOverview
   } = useApp();
 
   const [onlyWithDeadline, setOnlyWithDeadline] = useState(false);
 
-  const now = new Date();
+  const now = clockNow;
   const todayStr = dayKey(now);
   const currentWk = weekKey(now);
 
@@ -56,7 +64,7 @@ export const HomeDashboardView: React.FC = () => {
     );
     const filtered = onlyWithDeadline ? raw.filter((t) => Boolean(t.dueDate)) : raw;
     return sortTodosForDashboard(filtered, now);
-  }, [activeTodos, todayStr, onlyWithDeadline, sortTodosForDashboard]);
+  }, [activeTodos, todayStr, now, onlyWithDeadline, sortTodosForDashboard]);
 
   const weeklyAllThisWeek = useMemo(
     () => activeTodos.filter((t) => t.scope === 'weekly' && weekKey(new Date(t.targetDate)) === currentWk),
@@ -67,7 +75,7 @@ export const HomeDashboardView: React.FC = () => {
     const raw = weeklyAllThisWeek.filter((t) => !t.isCompleted);
     const filtered = onlyWithDeadline ? raw.filter((t) => Boolean(t.dueDate)) : raw;
     return sortTodosForDashboard(filtered, now);
-  }, [weeklyAllThisWeek, onlyWithDeadline, sortTodosForDashboard]);
+  }, [weeklyAllThisWeek, now, onlyWithDeadline, sortTodosForDashboard]);
 
   const weeklyCompletedCount = weeklyAllThisWeek.filter((t) => t.isCompleted).length;
   const weeklyRatio =
@@ -80,7 +88,7 @@ export const HomeDashboardView: React.FC = () => {
         const doneDate = t.completedAt ? new Date(t.completedAt) : new Date(t.targetDate);
         return isSameDay(doneDate, now);
       }).length,
-    [activeTodos]
+    [activeTodos, todayStr]
   );
 
   const urgentDeadlineCount = useMemo(
@@ -89,7 +97,7 @@ export const HomeDashboardView: React.FC = () => {
         const u = getDeadlineUrgency(t, now);
         return u === 'overdue' || u === 'imminent' || u === 'dueToday';
       }).length,
-    [activeTodos]
+    [activeTodos, now]
   );
 
   return (
@@ -136,7 +144,7 @@ export const HomeDashboardView: React.FC = () => {
           <div className="kpi-card" onClick={() => setActiveSection('today')} style={{ cursor: 'pointer' }}>
             <div>
               <div className="kpi-label">今日待办（含顺延）</div>
-              <div className="kpi-value">{todayAllUnfinished.length}</div>
+              <div className="kpi-value">{todayPendingCount}</div>
               <div className="kpi-sub">
                 {yesterdayUnfinishedTodos.length > 0
                   ? `含昨日遗留 ${yesterdayUnfinishedTodos.length} 项`
@@ -151,7 +159,7 @@ export const HomeDashboardView: React.FC = () => {
           <div className="kpi-card" onClick={() => setActiveSection('weekly')} style={{ cursor: 'pointer' }}>
             <div>
               <div className="kpi-label">本周大方向待完成</div>
-              <div className="kpi-value">{weeklyUnfinished.length}</div>
+              <div className="kpi-value">{thisWeekPendingCount}</div>
               <div className="kpi-sub">
                 本周进度 {weeklyCompletedCount}/{weeklyAllThisWeek.length}（{weeklyRatio}%）
               </div>
@@ -190,6 +198,87 @@ export const HomeDashboardView: React.FC = () => {
             </div>
           </div>
         </div>
+
+        {/* Compact Achievement Growth Strip */}
+        {settings.showHomeAchievementStrip && (
+          <div
+            className="home-ach-strip"
+            role="button"
+            tabIndex={0}
+            onClick={() => setActiveSection('achievements')}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setActiveSection('achievements');
+              }
+            }}
+          >
+            <div className="home-ach-left">
+              <span
+                className="home-ach-lv-pill"
+                style={{
+                  background: `linear-gradient(135deg, ${achievementOverview.level.colorHex}, var(--accent))`
+                }}
+              >
+                <Trophy size={12} /> Lv.{achievementOverview.level.level} ·{' '}
+                {achievementOverview.level.title}
+              </span>
+
+              <span className="home-ach-streak">
+                <Flame size={13} color="#f59e0b" />
+                {achievementOverview.metrics.currentWorkdayStreak > 0
+                  ? `连胜 ${achievementOverview.metrics.currentWorkdayStreak} 个工作日`
+                  : '今日开启连胜'}
+              </span>
+
+              <div className="home-ach-mini-progress" title="升级进度">
+                <div
+                  className="home-ach-mini-fill"
+                  style={{
+                    width: `${Math.round(achievementOverview.level.progressToNext * 100)}%`,
+                    background: achievementOverview.level.colorHex
+                  }}
+                />
+              </div>
+            </div>
+
+            <div className="home-ach-mid">
+              {(achievementOverview.pinnedItems.length > 0
+                ? achievementOverview.pinnedItems
+                : achievementOverview.recentUnlockedItems.slice(0, 2)
+              ).map((badge) => {
+                const tMeta = ACHIEVEMENT_TIER_META[badge.definition.tier];
+                return (
+                  <span key={badge.definition.id} className="home-ach-badge-chip">
+                    <span className="home-ach-badge-dot" style={{ background: tMeta.gradient }}>
+                      <AchievementIcon name={badge.definition.icon} size={10} />
+                    </span>
+                    {badge.definition.title}
+                  </span>
+                );
+              })}
+              {achievementOverview.pinnedItems.length === 0 &&
+                achievementOverview.recentUnlockedItems.length === 0 &&
+                achievementOverview.nextUpItems[0] && (
+                  <span className="home-ach-next-hint">
+                    下个目标：「{achievementOverview.nextUpItems[0].definition.title}」（
+                    {achievementOverview.nextUpItems[0].current}/
+                    {achievementOverview.nextUpItems[0].target}）
+                  </span>
+                )}
+            </div>
+
+            <div className="home-ach-right">
+              <span>
+                {achievementOverview.unlockedCount}/{achievementOverview.totalCount} 成就
+              </span>
+              {achievementOverview.unseenCount > 0 && (
+                <span className="nav-badge ach-unseen">+{achievementOverview.unseenCount}</span>
+              )}
+              <ArrowRight size={13} />
+            </div>
+          </div>
+        )}
 
         {/* 5-tier Deadline Legend + Filter Toggle */}
         <div

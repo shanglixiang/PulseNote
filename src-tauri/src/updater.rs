@@ -11,13 +11,23 @@ use tauri_plugin_opener::OpenerExt;
 
 pub struct UpdaterState {
     pub cancel_flag: Arc<AtomicBool>,
+    pub is_downloading: Arc<AtomicBool>,
 }
 
 impl Default for UpdaterState {
     fn default() -> Self {
         Self {
             cancel_flag: Arc::new(AtomicBool::new(false)),
+            is_downloading: Arc::new(AtomicBool::new(false)),
         }
+    }
+}
+
+struct DownloadActiveGuard(Arc<AtomicBool>);
+
+impl Drop for DownloadActiveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
     }
 }
 
@@ -145,6 +155,20 @@ pub async fn download_update_file(
     file_name: String,
     expected_size: u64,
 ) -> Result<DownloadOutcome, String> {
+    if updater_state
+        .is_downloading
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Ok(DownloadOutcome {
+            ok: false,
+            file_path: None,
+            cancelled: None,
+            error: Some("已有更新包正在下载中，请稍候".to_string()),
+        });
+    }
+    let _active_guard = DownloadActiveGuard(updater_state.is_downloading.clone());
+
     updater_state.cancel_flag.store(false, Ordering::SeqCst);
     let cancel_flag = updater_state.cancel_flag.clone();
 
@@ -288,6 +312,17 @@ pub async fn download_update_file(
             drop(out);
             let _ = fs::remove_file(&part_path);
             let msg = format!("写入磁盘失败：{e}");
+            let _ = app.emit(
+                "updater:progress",
+                UpdateDownloadProgressPayload {
+                    status: "error".into(),
+                    percent: 0,
+                    transferred_bytes: transferred,
+                    total_bytes,
+                    file_path: None,
+                    error: Some(msg.clone()),
+                },
+            );
             return Ok(DownloadOutcome {
                 ok: false,
                 file_path: None,
@@ -324,7 +359,27 @@ pub async fn download_update_file(
     if final_path.exists() {
         let _ = fs::remove_file(&final_path);
     }
-    fs::rename(&part_path, &final_path).map_err(|e| format!("保存安装包失败: {e}"))?;
+    if let Err(e) = fs::rename(&part_path, &final_path) {
+        let _ = fs::remove_file(&part_path);
+        let msg = format!("保存安装包失败: {e}");
+        let _ = app.emit(
+            "updater:progress",
+            UpdateDownloadProgressPayload {
+                status: "error".into(),
+                percent: 0,
+                transferred_bytes: transferred,
+                total_bytes,
+                file_path: None,
+                error: Some(msg.clone()),
+            },
+        );
+        return Ok(DownloadOutcome {
+            ok: false,
+            file_path: None,
+            cancelled: None,
+            error: Some(msg),
+        });
+    }
 
     let final_str = final_path.to_string_lossy().to_string();
     let _ = app.emit(

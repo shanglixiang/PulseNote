@@ -35,6 +35,8 @@ export const WeeklyView: React.FC = () => {
   const {
     selectedWeekAnchor,
     setSelectedWeekAnchor,
+    preferredWeeklyTab,
+    setPreferredWeeklyTab,
     activeTodos,
     settings,
     sortTodosForDashboard,
@@ -50,11 +52,22 @@ export const WeeklyView: React.FC = () => {
       ? settings.enabledWeeklyTabs
       : (['todos', 'summary', 'split'] as WeeklyTabMode[]);
 
-  // Default tab is ALWAYS 周待办 ('todos') when enabled, and 周待办 is FIRST!
+  // Default tab is ALWAYS 周待办 ('todos') when enabled, unless explicitly routed to summary/split
   const [tab, setTab] = useState<WeeklyTabMode>(() =>
-    enabledTabs.includes('todos') ? 'todos' : enabledTabs[0]
+    preferredWeeklyTab && enabledTabs.includes(preferredWeeklyTab)
+      ? preferredWeeklyTab
+      : enabledTabs.includes('todos')
+      ? 'todos'
+      : enabledTabs[0]
   );
   const [showDailyBreakdown, setShowDailyBreakdown] = useState(false);
+
+  useEffect(() => {
+    if (preferredWeeklyTab && enabledTabs.includes(preferredWeeklyTab)) {
+      setTab(preferredWeeklyTab);
+      setPreferredWeeklyTab(null);
+    }
+  }, [preferredWeeklyTab, enabledTabs, setPreferredWeeklyTab]);
 
   useEffect(() => {
     if (!enabledTabs.includes(tab)) {

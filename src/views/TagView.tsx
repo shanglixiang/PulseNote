@@ -24,7 +24,8 @@ export const TagView: React.FC<{ tagName: string }> = ({ tagName }) => {
     sortTodosForDashboard,
     updateTagColor,
     updateTagGroup,
-    deleteTag
+    deleteTag,
+    openNote
   } = useApp();
 
   const tagObj = activeTags.find((t) => t.name === tagName);
@@ -143,21 +144,27 @@ export const TagView: React.FC<{ tagName: string }> = ({ tagName }) => {
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {taggedNotes.map((n) => (
-                <div
+                <button
                   key={n.id}
+                  type="button"
+                  onClick={() => openNote(n)}
                   style={{
+                    textAlign: 'left',
                     padding: 10,
                     borderRadius: 8,
                     background: 'var(--bg-input)',
-                    border: '1px solid var(--border)'
+                    border: '1px solid var(--border)',
+                    cursor: 'pointer'
                   }}
                 >
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>{n.title}</div>
+                  <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    {n.title}
+                  </div>
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>
                     {n.content.slice(0, 220)}
                     {n.content.length > 220 ? '...' : ''}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </section>

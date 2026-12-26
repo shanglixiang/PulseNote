@@ -10,28 +10,31 @@ import { MarkdownEditor } from '../components/MarkdownEditor';
 
 export const TodayView: React.FC = () => {
   const {
+    clockNow,
     selectedDay,
     setSelectedDay,
     activeTodos,
     yesterdayUnfinishedTodos,
     carryOverYesterdayTodos,
     sortTodosForDashboard,
+    dayActivityFor,
     dailyLogFor,
     upsertDailyLog,
     showToast
   } = useApp();
 
   const [showCompleted, setShowCompleted] = useState(true);
-  const today = startOfDay(new Date());
+  const today = startOfDay(clockNow);
   const isViewingToday = isSameDay(selectedDay, today);
   const dk = dayKey(selectedDay);
 
   const dayTodos = useMemo(
     () =>
       sortTodosForDashboard(
-        activeTodos.filter((t) => t.scope === 'daily' && dayKey(new Date(t.targetDate)) === dk)
+        activeTodos.filter((t) => t.scope === 'daily' && dayKey(new Date(t.targetDate)) === dk),
+        clockNow
       ),
-    [activeTodos, dk, sortTodosForDashboard]
+    [activeTodos, dk, clockNow, sortTodosForDashboard]
   );
 
   const pending = dayTodos.filter((t) => !t.isCompleted);
@@ -39,10 +42,15 @@ export const TodayView: React.FC = () => {
   const logContent = dailyLogFor(selectedDay)?.content ?? '';
 
   const handleAppendCompleted = () => {
-    const snippet = generateDailyWorkSummary(selectedDay, completed);
+    const allCompletedThatDay = dayActivityFor(selectedDay).completedTodos;
+    const snippet = generateDailyWorkSummary(selectedDay, allCompletedThatDay);
     const merged = logContent.trim() ? `${logContent.trim()}\n\n${snippet}` : snippet;
     upsertDailyLog(selectedDay, merged);
-    showToast('已将今日完成事项追加到工作记录');
+    showToast(
+      allCompletedThatDay.length > 0
+        ? `已将当日完成的 ${allCompletedThatDay.length} 项工作追加到工作记录`
+        : '当日暂无已完成事项，已写入空白工作模板'
+    );
   };
 
   return (

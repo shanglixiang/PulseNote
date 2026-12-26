@@ -17,6 +17,7 @@ import {
   startOfWeek
 } from '../shared/dateHelpers';
 import { getDayScheduleInfo } from '../shared/chineseCalendar';
+import { useApp } from '../store/AppContext';
 
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日'];
 const QUICK_TIMES = [
@@ -52,6 +53,7 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
   compact = false,
   className = ''
 }) => {
+  const { customDayMarks } = useApp();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popoverRef = useRef<HTMLDivElement | null>(null);
   const [open, setOpen] = useState(false);
@@ -73,22 +75,43 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
     setDraftMinute(base.getMinutes());
   }, [open, value]);
 
-  // Compute smart viewport-clamped coordinates
+  // Compute smart viewport-clamped coordinates and keep aligned on scroll/resize
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    const popW = 296;
-    const popH = mode === 'datetime' ? 392 : 300;
-    let left = rect.left;
-    let top = rect.bottom + 6;
+    const updatePosition = () => {
+      if (!triggerRef.current) return;
+      const rect = triggerRef.current.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        setOpen(false);
+        return;
+      }
+      const popW = 296;
+      const popH = mode === 'datetime' ? 392 : 300;
+      let left = rect.left;
+      let top = rect.bottom + 6;
 
-    if (left + popW > window.innerWidth - 10) {
-      left = Math.max(10, window.innerWidth - popW - 10);
-    }
-    if (top + popH > window.innerHeight - 10) {
-      top = Math.max(10, rect.top - popH - 6);
-    }
-    setCoords({ top, left });
+      if (left + popW > window.innerWidth - 10) {
+        left = Math.max(10, window.innerWidth - popW - 10);
+      }
+      if (top + popH > window.innerHeight - 10) {
+        top = Math.max(10, rect.top - popH - 6);
+      }
+      setCoords({ top, left });
+    };
+
+    updatePosition();
+    const onScroll = (e: Event) => {
+      if (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target)) {
+        return;
+      }
+      updatePosition();
+    };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', onScroll, true);
+    };
   }, [open, mode]);
 
   // Close on outside click or Escape
@@ -132,7 +155,11 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
     if (preset === 'tomorrow18') return commit(addingDays(1, now), 18, 0);
     if (preset === 'friday18') {
       let fri = fridayOfWeek(now);
-      if (fri.getTime() < startOfDay(now).getTime()) fri = addingDays(7, fri);
+      if (mode === 'datetime') {
+        if (dateAt(18, 0, fri).getTime() <= now.getTime()) fri = addingDays(7, fri);
+      } else if (fri.getTime() < startOfDay(now).getTime()) {
+        fri = addingDays(7, fri);
+      }
       return commit(fri, 18, 0);
     }
     if (preset === 'plus2h') {
@@ -257,9 +284,11 @@ export const DateTimePicker: React.FC<DateTimePickerProps> = ({
                 const inMonth = isSameMonth(d, viewMonth);
                 const isToday = isSameDay(d, today);
                 const isSelected = isSameDay(d, draftDay);
-                const sched = getDayScheduleInfo(d);
+                const sched = getDayScheduleInfo(d, customDayMarks);
                 const showMiniTag =
-                  sched.kind === 'statutoryHoliday' || sched.kind === 'makeupWorkday';
+                  sched.kind === 'statutoryHoliday' ||
+                  sched.kind === 'makeupWorkday' ||
+                  sched.isCustom;
                 return (
                   <button
                     key={dayKey(d)}
@@ -399,30 +428,41 @@ interface TimePickerProps {
   onChange: (hour: number, minute: number) => void;
 }
 
-export const TimePicker: React.FC<TimePickerProps> = ({ hour, minute, onChange }) => (
-  <div className="dtp-time-selects">
-    <select
-      className="dtp-time-select"
-      value={hour}
-      onChange={(e) => onChange(Number(e.target.value), minute)}
-    >
-      {Array.from({ length: 24 }, (_, h) => (
-        <option key={h} value={h}>
-          {pad2(h)} 时
-        </option>
-      ))}
-    </select>
-    <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>:</span>
-    <select
-      className="dtp-time-select"
-      value={minute}
-      onChange={(e) => onChange(hour, Number(e.target.value))}
-    >
-      {Array.from({ length: 12 }, (_, idx) => idx * 5).map((m) => (
-        <option key={m} value={m}>
-          {pad2(m)} 分
-        </option>
-      ))}
-    </select>
-  </div>
-);
+export const TimePicker: React.FC<TimePickerProps> = ({ hour, minute, onChange }) => {
+  const minuteOptions = useMemo(() => {
+    const base = Array.from({ length: 12 }, (_, idx) => idx * 5);
+    if (minute >= 0 && minute <= 59 && !base.includes(minute)) {
+      base.push(minute);
+      base.sort((a, b) => a - b);
+    }
+    return base;
+  }, [minute]);
+
+  return (
+    <div className="dtp-time-selects">
+      <select
+        className="dtp-time-select"
+        value={hour}
+        onChange={(e) => onChange(Number(e.target.value), minute)}
+      >
+        {Array.from({ length: 24 }, (_, h) => (
+          <option key={h} value={h}>
+            {pad2(h)} 时
+          </option>
+        ))}
+      </select>
+      <span style={{ color: 'var(--text-muted)', fontWeight: 700 }}>:</span>
+      <select
+        className="dtp-time-select"
+        value={minute}
+        onChange={(e) => onChange(hour, Number(e.target.value))}
+      >
+        {minuteOptions.map((m) => (
+          <option key={m} value={m}>
+            {pad2(m)} 分
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+};

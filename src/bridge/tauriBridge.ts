@@ -58,6 +58,29 @@ function createTauriListener<T>(eventName: string, cb: (payload: T) => void): ()
   };
 }
 
+function createWindowListener<T>(eventName: string, cb: (payload: T) => void): () => void {
+  let disposed = false;
+  let unlisten: (() => void) | null = null;
+  void getCurrentWindow()
+    .listen<T>(eventName, (event) => {
+      if (!disposed) cb(event.payload);
+    })
+    .then((fn) => {
+      if (disposed) {
+        fn();
+      } else {
+        unlisten = fn;
+      }
+    });
+  return () => {
+    disposed = true;
+    if (unlisten) {
+      unlisten();
+      unlisten = null;
+    }
+  };
+}
+
 function encodeBase64Utf8(input: string): string {
   const bytes = new TextEncoder().encode(input);
   let binary = '';
@@ -228,6 +251,8 @@ export function installTauriBridge(): void {
         activeDataPath: string;
         defaultDataPath: string;
         isFirstRun: boolean;
+        recoveredFromBackup?: string | null;
+        loadError?: string | null;
       }>('load_raw_workspace');
       const settings = normalizeSettings(raw.rawSettings);
       cachedSettings = settings;
@@ -237,7 +262,25 @@ export function installTauriBridge(): void {
         settings,
         activeDataPath: raw.activeDataPath,
         defaultDataPath: raw.defaultDataPath,
-        isFirstRun: raw.isFirstRun
+        isFirstRun: raw.isFirstRun,
+        recoveredFromBackup: raw.recoveredFromBackup ?? null,
+        loadError: raw.loadError ?? null
+      };
+    },
+
+    async loadWorkspaceAtFolder(customFolder) {
+      const raw = await invoke<{
+        rawSnapshot: unknown;
+        exists: boolean;
+        loadError?: string | null;
+      }>('read_workspace_at_folder', {
+        customFolder: customFolder?.trim() ? customFolder.trim() : null
+      });
+      const snapshot = raw.rawSnapshot ? normalizeWorkspaceSnapshot(raw.rawSnapshot) : null;
+      return {
+        snapshot,
+        exists: raw.exists,
+        loadError: raw.loadError ?? null
       };
     },
 
@@ -464,7 +507,9 @@ export function installTauriBridge(): void {
 
     sendAlertAction: (action) => invoke<void>('send_alert_action', { action }),
 
-    onAlertAction: (cb) => createTauriListener<AlertAction>('alert:actionFromHud', cb),
+    onAlertAction: (cb) => createWindowListener<AlertAction>('alert:actionFromHud', cb),
+
+    onReminderTick: (cb) => createWindowListener<unknown>('reminder:tick', () => cb()),
 
     updateTrayBadge: ({ count, showCount }) =>
       invoke<void>('update_tray_badge', { count, showCount }),
@@ -476,7 +521,7 @@ export function installTauriBridge(): void {
     },
 
     onStateBroadcast: (cb) =>
-      createTauriListener<{ snapshot: WorkspaceSnapshot; settings: AppSettings }>(
+      createWindowListener<{ snapshot: WorkspaceSnapshot; settings: AppSettings }>(
         'sync:stateUpdate',
         (payload) => {
           cachedSettings = payload.settings;
@@ -488,10 +533,10 @@ export function installTauriBridge(): void {
       invoke<void>('show_main_window', { navigate: payload ?? null }),
 
     onNavigateMain: (cb) =>
-      createTauriListener<{ section?: string; todoId?: string }>('window:navigateMain', cb),
+      createWindowListener<{ section?: string; todoId?: string }>('window:navigateMain', cb),
 
     onTriggerMorningBriefing: (cb) =>
-      createTauriListener<unknown>('app:triggerMorningBriefing', () => cb()),
+      createWindowListener<unknown>('app:triggerMorningBriefing', () => cb()),
 
     hideTrayWindow: () => invoke<void>('hide_tray_window'),
 
@@ -614,7 +659,7 @@ export function installTauriBridge(): void {
     onUpdateDownloadProgress: (cb) =>
       createTauriListener<UpdateDownloadProgress>('updater:progress', cb),
 
-    onOpenUpdateCheck: (cb) => createTauriListener<unknown>('app:openUpdateCheck', () => cb())
+    onOpenUpdateCheck: (cb) => createWindowListener<unknown>('app:openUpdateCheck', () => cb())
   };
 
   window.pulseNote = api;

@@ -1,5 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AchievementCounters,
+  AchievementState,
   AppSettings,
   ArchiveWeekInfo,
   CustomDayMark,
@@ -14,10 +16,21 @@ import {
   TagItem,
   TaskScope,
   TodoItem,
+  WeeklyTabMode,
   WorkNote,
   WorkspaceSnapshot,
+  defaultAchievementState,
   defaultSettings
 } from '../shared/types';
+import {
+  AchievementDefinition,
+  AchievementOverview,
+  buildAchievementOverview,
+  computeAchievementMetrics,
+  evaluateAchievements
+} from '../shared/achievements';
+import { playAchievementChime, playReminderChime } from '../shared/sound';
+import { mergeSnapshots } from '../shared/merge';
 import {
   addingDays,
   dateAt,
@@ -28,20 +41,37 @@ import {
   isSameDay,
   monthGridDays,
   parseCompactDate,
+  shortDateTime,
   startOfDay,
   startOfMonth,
-  tomorrowMorning,
   weekDisplayTitle,
   weekKey,
   weekRangeText
 } from '../shared/dateHelpers';
 import { DEADLINE_URGENCY_META } from '../shared/types';
-import { evaluateDueReminders } from '../shared/reminderEngine';
+import {
+  applySnoozeToReminder,
+  applySnoozeToTomorrow,
+  evaluateDueReminders,
+  getEffectiveReminderISO
+} from '../shared/reminderEngine';
 import { generateWeeklySummary } from '../shared/summary';
 import { AlertAction } from '../shared/ipc';
 import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
 
 export type SettingsTabId = 'reminders' | 'views' | 'sync' | 'typora' | 'appearance' | 'about';
+
+export interface AchievementUnlockNotice {
+  id: string;
+  achievement: AchievementDefinition;
+  extraCount: number;
+  leveledUpTo: number | null;
+}
+
+export interface ToastAction {
+  label: string;
+  onClick: () => void;
+}
 
 export type SidebarSection =
   | 'home'
@@ -51,10 +81,14 @@ export type SidebarSection =
   | 'reminders'
   | 'archive'
   | 'notes'
+  | 'achievements'
   | { kind: 'tag'; name: string };
 
 interface AppContextValue {
   loaded: boolean;
+  clockNow: Date;
+  storageLoadError: string | null;
+  dismissStorageLoadError: () => void;
   todos: TodoItem[];
   notes: WorkNote[];
   tags: TagItem[];
@@ -68,6 +102,11 @@ interface AppContextValue {
   setActiveSection: (s: SidebarSection) => void;
   selectedTodoId: string | null;
   setSelectedTodoId: (id: string | null) => void;
+  selectedNoteId: string | null;
+  setSelectedNoteId: (id: string | null) => void;
+  preferredWeeklyTab: WeeklyTabMode | null;
+  setPreferredWeeklyTab: (tab: WeeklyTabMode | null) => void;
+  openNote: (note: WorkNote) => void;
   selectedDay: Date;
   setSelectedDay: (d: Date) => void;
   selectedWeekAnchor: Date;
@@ -89,13 +128,18 @@ interface AppContextValue {
   installDownloadedUpdate: () => Promise<void>;
   dismissUpdateBanner: (skipVersion?: boolean) => void;
   toastMessage: string | null;
-  showToast: (msg: string) => void;
+  toastAction: ToastAction | null;
+  showToast: (msg: string, action?: ToastAction) => void;
   syncStatusText: string;
   isSyncing: boolean;
 
   activeTodos: TodoItem[];
   activeNotes: WorkNote[];
   activeTags: TagItem[];
+  deletedTodos: TodoItem[];
+  deletedNotes: WorkNote[];
+  todoById: Map<string, TodoItem>;
+  tagByName: Map<string, TagItem>;
   yesterdayUnfinishedTodos: TodoItem[];
   todayPendingCount: number;
   thisWeekPendingCount: number;
@@ -116,6 +160,8 @@ interface AppContextValue {
   toggleTodoCompletion: (id: string) => void;
   updateTodo: (id: string, patch: Partial<TodoItem>) => void;
   deleteTodo: (id: string) => void;
+  restoreTodo: (id: string) => void;
+  permanentlyDeleteTodo: (id: string) => void;
   snoozeTodo: (id: string, minutes: number) => void;
   snoozeTodoToTomorrow: (id: string) => void;
   carryOverYesterdayTodos: () => number;
@@ -130,6 +176,10 @@ interface AppContextValue {
   addQuickNote: (title: string, tags?: string[]) => WorkNote;
   updateNote: (id: string, patch: Partial<WorkNote>) => void;
   deleteNote: (id: string) => void;
+  restoreNote: (id: string) => void;
+  permanentlyDeleteNote: (id: string) => void;
+  emptyTrash: () => void;
+  undoLastDelete: () => boolean;
 
   ensureTag: (name: string, colorHex?: string, group?: string) => void;
   updateTagColor: (name: string, colorHex: string) => void;
@@ -143,6 +193,8 @@ interface AppContextValue {
   toggleTagGroupCollapsed: (groupName: string) => void;
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  switchStorageFolder: (nextFolder: string) => Promise<void>;
+  quitAppSafely: () => Promise<void>;
   importTyporaFromPicker: (mode: 'folder' | 'files') => Promise<void>;
   exportWeekMarkdown: (anchorDate: Date) => Promise<void>;
   exportAllMarkdown: () => Promise<void>;
@@ -155,6 +207,14 @@ interface AppContextValue {
   dayActivityFor: (date: Date) => DayActivitySummary;
   monthActivityFor: (monthDate: Date) => MonthActivitySummary;
   weeklyProgressFor: (weeklyTodoId: string) => { completed: number; total: number; children: TodoItem[] };
+
+  // Achievement system
+  achievementState: AchievementState;
+  achievementOverview: AchievementOverview;
+  activeUnlockNotice: AchievementUnlockNotice | null;
+  dismissUnlockNotice: () => void;
+  togglePinAchievement: (id: string) => void;
+  markAllAchievementsSeen: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -235,6 +295,7 @@ function buildSeedSnapshot(): WorkspaceSnapshot {
     todos,
     notes,
     tags: DEFAULT_TAGS,
+    achievements: defaultAchievementState(true),
     updatedAt: nowISO
   };
 }
@@ -244,16 +305,24 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   children
 }) => {
   const [loaded, setLoaded] = useState(false);
+  const [clockNow, setClockNow] = useState<Date>(() => new Date());
+  const [storageLoadError, setStorageLoadError] = useState<string | null>(null);
   const [todos, setTodos] = useState<TodoItem[]>([]);
   const [notes, setNotes] = useState<WorkNote[]>([]);
   const [tags, setTags] = useState<TagItem[]>(DEFAULT_TAGS);
   const [customDayMarks, setCustomDayMarks] = useState<Record<string, CustomDayMark>>({});
+  const [achievements, setAchievements] = useState<AchievementState>(() =>
+    defaultAchievementState(false)
+  );
+  const [unlockQueue, setUnlockQueue] = useState<AchievementUnlockNotice[]>([]);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings());
   const [activeDataPath, setActiveDataPath] = useState('');
   const [defaultDataPath, setDefaultDataPath] = useState('');
 
   const [activeSection, setActiveSectionRaw] = useState<SidebarSection>('home');
   const [selectedTodoId, setSelectedTodoId] = useState<string | null>(null);
+  const [selectedNoteId, setSelectedNoteId] = useState<string | null>(null);
+  const [preferredWeeklyTab, setPreferredWeeklyTab] = useState<WeeklyTabMode | null>(null);
 
   // Automatically close TodoInspector whenever navigating to a different sidebar section
   const setActiveSection = useCallback((next: SidebarSection) => {
@@ -271,9 +340,16 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const [updateDownload, setUpdateDownload] = useState<UpdateDownloadProgress | null>(null);
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<ToastAction | null>(null);
   const [syncStatusText, setSyncStatusText] = useState('未同步');
   const [isSyncing, setIsSyncing] = useState(false);
   const autoCheckedUpdateRef = useRef(false);
+  const storageProtectedRef = useRef(false);
+  const syncInFlightRef = useRef(false);
+  const hasPendingSaveRef = useRef(false);
+  const lastDeletedRef = useRef<{ kind: 'todo' | 'note'; id: string; title: string } | null>(null);
+  const activeSectionRef = useRef<SidebarSection>(activeSection);
+  activeSectionRef.current = activeSection;
 
   const openSettingsTab = useCallback((tab: SettingsTabId = 'reminders') => {
     setSettingsInitialTab(tab);
@@ -283,13 +359,58 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const toastTimerRef = useRef<number | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const skipNextSaveRef = useRef(true);
-  const stateRef = useRef({ todos, notes, tags, customDayMarks, settings });
-  stateRef.current = { todos, notes, tags, customDayMarks, settings };
+  const stateRef = useRef({ todos, notes, tags, customDayMarks, achievements, settings });
+  stateRef.current = { todos, notes, tags, customDayMarks, achievements, settings };
 
-  const showToast = useCallback((msg: string) => {
+  const showToast = useCallback((msg: string, action?: ToastAction) => {
     setToastMessage(msg);
+    setToastAction(action ?? null);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3200);
+    toastTimerRef.current = window.setTimeout(
+      () => {
+        setToastMessage(null);
+        setToastAction(null);
+      },
+      action ? 5200 : 3200
+    );
+  }, []);
+
+  const dismissStorageLoadError = useCallback(() => {
+    storageProtectedRef.current = false;
+    setStorageLoadError(null);
+    showToast('已解除只读保护，后续修改将写入本地工作区');
+  }, [showToast]);
+
+  // Live minute clock + automatic midnight day/week rollover
+  const prevTodayKeyRef = useRef(dayKey(new Date()));
+  const prevWeekKeyRef = useRef(weekKey(new Date()));
+
+  useEffect(() => {
+    const refreshClock = () => {
+      const now = new Date();
+      setClockNow(now);
+      const nextDay = dayKey(now);
+      const nextWeek = weekKey(now);
+      if (nextDay !== prevTodayKeyRef.current) {
+        const oldDayKey = prevTodayKeyRef.current;
+        prevTodayKeyRef.current = nextDay;
+        setSelectedDay((curr) => (dayKey(curr) === oldDayKey ? startOfDay(now) : curr));
+      }
+      if (nextWeek !== prevWeekKeyRef.current) {
+        const oldWeekKey = prevWeekKeyRef.current;
+        prevWeekKeyRef.current = nextWeek;
+        setSelectedWeekAnchor((curr) => (weekKey(curr) === oldWeekKey ? startOfDay(now) : curr));
+      }
+    };
+
+    const timer = window.setInterval(refreshClock, 60_000);
+    window.addEventListener('focus', refreshClock);
+    document.addEventListener('visibilitychange', refreshClock);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('focus', refreshClock);
+      document.removeEventListener('visibilitychange', refreshClock);
+    };
   }, []);
 
   // Apply appearance & accent CSS attributes
@@ -311,7 +432,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     return () => darkMedia.removeEventListener('change', applyTheme);
   }, [settings.appearanceMode, settings.accentTheme]);
 
-  // Initial load from Electron storage
+  // Initial load from Tauri storage
   useEffect(() => {
     let mounted = true;
     (async () => {
@@ -323,65 +444,147 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         setDefaultDataPath(res.defaultDataPath);
 
         if (res.snapshot) {
+          storageProtectedRef.current = false;
+          setStorageLoadError(null);
           setTodos(res.snapshot.todos);
           setNotes(res.snapshot.notes);
           setTags(res.snapshot.tags.length > 0 ? res.snapshot.tags : DEFAULT_TAGS);
           setCustomDayMarks(res.snapshot.customDayMarks ?? {});
+          setAchievements(res.snapshot.achievements ?? defaultAchievementState(false));
           skipNextSaveRef.current = true;
-        } else if (res.isFirstRun) {
+          if (res.recoveredFromBackup && !isSecondaryWindow) {
+            showToast(`检测到数据文件异常，已自动从备份恢复（${res.recoveredFromBackup}）`);
+          }
+        } else if (res.loadError) {
+          // Protect disk from being overwritten with an empty workspace on corrupt load
+          storageProtectedRef.current = true;
+          setStorageLoadError(res.loadError);
+          setTodos([]);
+          setNotes([]);
+          setTags(DEFAULT_TAGS);
+          setAchievements(defaultAchievementState(true));
+          skipNextSaveRef.current = true;
+        } else if (res.isFirstRun && !isSecondaryWindow) {
           const seed = buildSeedSnapshot();
           setTodos(seed.todos);
           setNotes(seed.notes);
           setTags(seed.tags);
+          setAchievements(seed.achievements ?? defaultAchievementState(true));
           skipNextSaveRef.current = false;
         } else {
           setTodos([]);
           setNotes([]);
           setTags(DEFAULT_TAGS);
+          setAchievements(defaultAchievementState(true));
           skipNextSaveRef.current = true;
         }
         setLoaded(true);
       } catch (err) {
         console.error('[PulseNote] loadWorkspace failed:', err);
+        storageProtectedRef.current = true;
+        setStorageLoadError(
+          `加载工作区数据失败：${err instanceof Error ? err.message : String(err)}`
+        );
         setLoaded(true);
       }
     })();
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [isSecondaryWindow, showToast]);
+
+  const persistSnapshotNow = useCallback(
+    (overrides?: {
+      todos?: TodoItem[];
+      notes?: WorkNote[];
+      tags?: TagItem[];
+      customDayMarks?: Record<string, CustomDayMark>;
+      achievements?: AchievementState;
+      settings?: AppSettings;
+    }) => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      hasPendingSaveRef.current = false;
+      if (storageProtectedRef.current) return;
+
+      const cur = stateRef.current;
+      const snapshot: WorkspaceSnapshot = {
+        schemaVersion: 1,
+        todos: overrides?.todos ?? cur.todos,
+        notes: overrides?.notes ?? cur.notes,
+        tags: overrides?.tags ?? cur.tags,
+        customDayMarks: overrides?.customDayMarks ?? cur.customDayMarks,
+        achievements: overrides?.achievements ?? cur.achievements,
+        updatedAt: new Date().toISOString()
+      };
+      const nextSettings = overrides?.settings ?? cur.settings;
+      void window.pulseNote.saveWorkspace(snapshot);
+      void window.pulseNote.broadcastState({ snapshot, settings: nextSettings });
+    },
+    []
+  );
+
+  const flushPendingSave = useCallback(() => {
+    if (hasPendingSaveRef.current || saveTimerRef.current) {
+      persistSnapshotNow();
+    }
+  }, [persistSnapshotNow]);
 
   // Debounced persist + broadcast to sibling windows (main <-> tray)
   useEffect(() => {
-    if (!loaded) return;
+    if (!loaded || storageProtectedRef.current) return;
     if (skipNextSaveRef.current) {
       skipNextSaveRef.current = false;
       return;
     }
 
+    hasPendingSaveRef.current = true;
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      const snapshot: WorkspaceSnapshot = {
-        schemaVersion: 1,
-        todos: stateRef.current.todos,
-        notes: stateRef.current.notes,
-        tags: stateRef.current.tags,
-        customDayMarks: stateRef.current.customDayMarks,
-        updatedAt: new Date().toISOString()
-      };
-      void window.pulseNote.saveWorkspace(snapshot);
-      void window.pulseNote.broadcastState({ snapshot, settings: stateRef.current.settings });
+      persistSnapshotNow();
     }, 320);
-  }, [todos, notes, tags, customDayMarks, loaded]);
+  }, [todos, notes, tags, customDayMarks, achievements, loaded, persistSnapshotNow]);
+
+  // Flush any pending debounced write on window unload / hide
+  useEffect(() => {
+    const onBeforeUnload = () => flushPendingSave();
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      window.removeEventListener('pagehide', onBeforeUnload);
+    };
+  }, [flushPendingSave]);
 
   // Receive broadcasts from other windows (e.g., Tray -> Main or Main -> Tray)
   useEffect(() => {
     return window.pulseNote.onStateBroadcast(({ snapshot, settings: remoteSettings }) => {
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      hasPendingSaveRef.current = false;
       skipNextSaveRef.current = true;
+      const nextTags = snapshot.tags.length > 0 ? snapshot.tags : DEFAULT_TAGS;
+      const nextMarks = snapshot.customDayMarks ?? {};
+      const nextAch = snapshot.achievements ?? stateRef.current.achievements;
+      stateRef.current = {
+        todos: snapshot.todos,
+        notes: snapshot.notes,
+        tags: nextTags,
+        customDayMarks: nextMarks,
+        achievements: nextAch,
+        settings: remoteSettings
+      };
       setTodos(snapshot.todos);
       setNotes(snapshot.notes);
-      setTags(snapshot.tags);
-      setCustomDayMarks(snapshot.customDayMarks ?? {});
+      setTags(nextTags);
+      setCustomDayMarks(nextMarks);
+      if (snapshot.achievements) {
+        setAchievements(snapshot.achievements);
+      }
       setSettings(remoteSettings);
     });
   }, []);
@@ -506,20 +709,53 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     return () => window.clearTimeout(timer);
   }, [loaded, isSecondaryWindow, settings.autoCheckUpdates, checkForUpdates]);
 
-  // Derived active lists
+  // Derived active & deleted lists + O(1) lookup maps
   const activeTodos = useMemo(() => todos.filter((t) => !t.isDeleted), [todos]);
   const activeNotes = useMemo(() => notes.filter((n) => !n.isDeleted), [notes]);
   const activeTags = useMemo(() => tags.filter((g) => !g.isDeleted), [tags]);
 
-  const todayKeyStr = dayKey(new Date());
-  const thisWeekKeyStr = weekKey(new Date());
+  const deletedTodos = useMemo(
+    () =>
+      todos
+        .filter((t) => t.isDeleted)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [todos]
+  );
+
+  const deletedNotes = useMemo(
+    () =>
+      notes
+        .filter((n) => n.isDeleted)
+        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
+    [notes]
+  );
+
+  const todoById = useMemo(() => {
+    const map = new Map<string, TodoItem>();
+    for (const t of activeTodos) map.set(t.id, t);
+    return map;
+  }, [activeTodos]);
+
+  const tagByName = useMemo(() => {
+    const map = new Map<string, TagItem>();
+    for (const t of activeTags) map.set(t.name, t);
+    return map;
+  }, [activeTags]);
+
+  const todayKeyStr = dayKey(clockNow);
+  const thisWeekKeyStr = weekKey(clockNow);
+  const todayRefDate = useMemo(() => {
+    const [y, m, d] = todayKeyStr.split('-').map(Number);
+    return new Date(y, m - 1, d);
+  }, [todayKeyStr]);
 
   const yesterdayUnfinishedTodos = useMemo(
     () =>
       activeTodos.filter(
-        (t) => t.scope === 'daily' && !t.isCompleted && isBeforeToday(new Date(t.targetDate))
+        (t) =>
+          t.scope === 'daily' && !t.isCompleted && isBeforeToday(new Date(t.targetDate), todayRefDate)
       ),
-    [activeTodos]
+    [activeTodos, todayRefDate]
   );
 
   const todayPendingCount = useMemo(
@@ -528,9 +764,10 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         (t) =>
           t.scope === 'daily' &&
           !t.isCompleted &&
-          (dayKey(new Date(t.targetDate)) === todayKeyStr || isBeforeToday(new Date(t.targetDate)))
+          (dayKey(new Date(t.targetDate)) === todayKeyStr ||
+            isBeforeToday(new Date(t.targetDate), todayRefDate))
       ).length,
-    [activeTodos, todayKeyStr]
+    [activeTodos, todayKeyStr, todayRefDate]
   );
 
   const thisWeekPendingCount = useMemo(
@@ -628,22 +865,22 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
 
   const toggleTodoCompletion = useCallback((id: string) => {
     const nowISO = new Date().toISOString();
-    setTodos((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        const nextCompleted = !t.isCompleted;
-        return {
-          ...t,
-          isCompleted: nextCompleted,
-          completedAt: nextCompleted ? nowISO : null,
-          reminder:
-            nextCompleted && t.reminder
-              ? { ...t.reminder, isEnabled: false, snoozedUntil: null }
-              : t.reminder,
-          updatedAt: nowISO
-        };
-      })
-    );
+    const nextTodos = stateRef.current.todos.map((t) => {
+      if (t.id !== id) return t;
+      const nextCompleted = !t.isCompleted;
+      return {
+        ...t,
+        isCompleted: nextCompleted,
+        completedAt: nextCompleted ? nowISO : null,
+        reminder:
+          nextCompleted && t.reminder
+            ? { ...t.reminder, isEnabled: false, snoozedUntil: null }
+            : t.reminder,
+        updatedAt: nowISO
+      };
+    });
+    stateRef.current.todos = nextTodos;
+    setTodos(nextTodos);
   }, []);
 
   const updateTodo = useCallback(
@@ -657,83 +894,253 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     [ensureTag]
   );
 
-  const deleteTodo = useCallback((id: string) => {
+  const restoreTodo = useCallback(
+    (id: string) => {
+      const nowISO = new Date().toISOString();
+      const target = stateRef.current.todos.find((t) => t.id === id);
+      if (!target || !target.isDeleted) return;
+      setTodos((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, isDeleted: false, updatedAt: nowISO } : t))
+      );
+      showToast(`已恢复待办「${target.title}」`);
+    },
+    [showToast]
+  );
+
+  const permanentlyDeleteTodo = useCallback(
+    (id: string) => {
+      setTodos((prev) => prev.filter((t) => t.id !== id));
+      showToast('已永久删除该待办');
+    },
+    [showToast]
+  );
+
+  const deleteTodo = useCallback(
+    (id: string) => {
+      const nowISO = new Date().toISOString();
+      const target = stateRef.current.todos.find((t) => t.id === id);
+      setTodos((prev) =>
+        prev.map((t) => (t.id === id ? { ...t, isDeleted: true, updatedAt: nowISO } : t))
+      );
+      setSelectedTodoId((curr) => (curr === id ? null : curr));
+      if (target) {
+        lastDeletedRef.current = { kind: 'todo', id, title: target.title };
+        showToast(`已将「${target.title.slice(0, 18)}${target.title.length > 18 ? '…' : ''}」移入回收站`, {
+          label: '撤销',
+          onClick: () => restoreTodo(id)
+        });
+      }
+    },
+    [showToast, restoreTodo]
+  );
+
+  const snoozeTodo = useCallback(
+    (id: string, minutes: number) => {
+      const now = new Date();
+      const nowISO = now.toISOString();
+      let updatedReminderISO: string | null = null;
+      const nextTodos = stateRef.current.todos.map((t) => {
+        if (t.id !== id) return t;
+        const nextReminder = applySnoozeToReminder(t.reminder, minutes, now);
+        updatedReminderISO = getEffectiveReminderISO(nextReminder);
+        return {
+          ...t,
+          reminder: nextReminder,
+          updatedAt: nowISO
+        };
+      });
+      stateRef.current.todos = nextTodos;
+      setTodos(nextTodos);
+      persistSnapshotNow({ todos: nextTodos });
+      const label = minutes === 60 ? '1 小时后' : `${minutes} 分钟后`;
+      const timeHint = updatedReminderISO ? `（${shortDateTime(new Date(updatedReminderISO), now)}）` : '';
+      showToast(`已推迟至 ${label}再次提醒${timeHint}`);
+    },
+    [persistSnapshotNow, showToast]
+  );
+
+  const snoozeTodoToTomorrow = useCallback(
+    (id: string) => {
+      const now = new Date();
+      const nowISO = now.toISOString();
+      const s = stateRef.current.settings;
+      const nextTodos = stateRef.current.todos.map((t) => {
+        if (t.id !== id) return t;
+        const nextReminder = applySnoozeToTomorrow(
+          t.reminder,
+          s.dailyReminderHour,
+          s.dailyReminderMinute,
+          now
+        );
+        return {
+          ...t,
+          reminder: nextReminder,
+          updatedAt: nowISO
+        };
+      });
+      stateRef.current.todos = nextTodos;
+      setTodos(nextTodos);
+      persistSnapshotNow({ todos: nextTodos });
+      showToast('已顺延至明早提醒');
+    },
+    [persistSnapshotNow, showToast]
+  );
+
+  const bumpAchievementCounter = useCallback((key: keyof AchievementCounters) => {
     const nowISO = new Date().toISOString();
-    setTodos((prev) =>
-      prev.map((t) => (t.id === id ? { ...t, isDeleted: true, updatedAt: nowISO } : t))
-    );
-    setSelectedTodoId((curr) => (curr === id ? null : curr));
+    setAchievements((prev) => ({
+      ...prev,
+      counters: {
+        ...prev.counters,
+        [key]: prev.counters[key] + 1
+      },
+      updatedAt: nowISO
+    }));
   }, []);
 
-  const snoozeTodo = useCallback((id: string, minutes: number) => {
-    const now = new Date();
-    const snoozeUntil = new Date(now.getTime() + minutes * 60_000).toISOString();
-    const nowISO = now.toISOString();
-    setTodos((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        const baseRem: ReminderConfig = t.reminder ?? {
-          isEnabled: true,
-          remindAt: snoozeUntil,
-          repeatRule: 'none',
-          useStrongAlert: true
-        };
-        return {
-          ...t,
-          reminder: { ...baseRem, isEnabled: true, snoozedUntil: snoozeUntil },
-          updatedAt: nowISO
-        };
-      })
-    );
-    showToast(`已推迟 ${minutes} 分钟后再次提醒`);
-  }, [showToast]);
+  const dismissUnlockNotice = useCallback(() => {
+    setUnlockQueue((prev) => prev.slice(1));
+  }, []);
 
-  const snoozeTodoToTomorrow = useCallback((id: string) => {
-    const s = stateRef.current.settings;
-    const nextMorning = tomorrowMorning(s.dailyReminderHour, s.dailyReminderMinute).toISOString();
-    const nowISO = new Date().toISOString();
-    setTodos((prev) =>
-      prev.map((t) => {
-        if (t.id !== id) return t;
-        const baseRem: ReminderConfig = t.reminder ?? {
-          isEnabled: true,
-          remindAt: nextMorning,
-          repeatRule: 'none',
-          useStrongAlert: true
-        };
-        return {
-          ...t,
-          reminder: { ...baseRem, isEnabled: true, remindAt: nextMorning, snoozedUntil: null },
-          updatedAt: nowISO
-        };
-      })
-    );
-    showToast('已顺延至明早提醒');
-  }, [showToast]);
+  const togglePinAchievement = useCallback(
+    (id: string) => {
+      const cur = stateRef.current.achievements;
+      if (!cur.unlocked[id]) return;
+      const exists = cur.pinnedIds.includes(id);
+      if (!exists && cur.pinnedIds.length >= 3) {
+        showToast('顶部展示槽最多固定 3 枚徽章，请先取消 1 枚');
+        return;
+      }
+      const nextPinned = exists
+        ? cur.pinnedIds.filter((x) => x !== id)
+        : [...cur.pinnedIds, id];
+      setAchievements((prev) => ({
+        ...prev,
+        pinnedIds: nextPinned,
+        updatedAt: new Date().toISOString()
+      }));
+      showToast(exists ? '已取消展示该徽章' : '已固定到成长展示槽');
+    },
+    [showToast]
+  );
+
+  const markAllAchievementsSeen = useCallback(() => {
+    setAchievements((prev) => {
+      let hasUnseen = false;
+      for (const rec of Object.values(prev.unlocked)) {
+        if (!rec.seen) {
+          hasUnseen = true;
+          break;
+        }
+      }
+      if (!hasUnseen) return prev;
+      const nextUnlocked = Object.fromEntries(
+        Object.entries(prev.unlocked).map(([id, rec]) => [id, { ...rec, seen: true }])
+      );
+      return {
+        ...prev,
+        unlocked: nextUnlocked,
+        updatedAt: new Date().toISOString()
+      };
+    });
+  }, []);
+
+  // Auto-evaluate achievements whenever workspace data changes (main window only)
+  useEffect(() => {
+    if (!loaded || isSecondaryWindow || storageProtectedRef.current) return;
+    const metrics = computeAchievementMetrics({
+      todos,
+      notes,
+      tags,
+      customDayMarks,
+      counters: achievements.counters,
+      bestWorkdayStreak: achievements.bestWorkdayStreak,
+      referenceDate: todayRefDate
+    });
+    const res = evaluateAchievements(achievements, metrics, todayRefDate);
+    if (!res.didChange) return;
+
+    setAchievements(res.nextState);
+
+    if (res.wasBootstrap) {
+      if (res.newlyUnlocked.length > 0) {
+        showToast(`成就系统已就绪，已同步解锁 ${res.newlyUnlocked.length} 项历史成就`);
+      }
+      return;
+    }
+
+    if (res.newlyUnlocked.length > 0 && stateRef.current.settings.achievementToastsEnabled) {
+      const sorted = [...res.newlyUnlocked].sort((a, b) => b.points - a.points);
+      const notices: AchievementUnlockNotice[] =
+        sorted.length <= 3
+          ? sorted.map((ach, idx) => ({
+              id: `${ach.id}-${Date.now()}-${idx}`,
+              achievement: ach,
+              extraCount: 0,
+              leveledUpTo: idx === 0 ? res.leveledUpTo : null
+            }))
+          : [
+              {
+                id: `${sorted[0].id}-${Date.now()}`,
+                achievement: sorted[0],
+                extraCount: sorted.length - 1,
+                leveledUpTo: res.leveledUpTo
+              }
+            ];
+      setUnlockQueue((prev) => [...prev, ...notices]);
+      if (stateRef.current.settings.playSoundOnReminder) {
+        playAchievementChime();
+      }
+    }
+  }, [loaded, isSecondaryWindow, todos, notes, tags, customDayMarks, achievements, todayRefDate, showToast]);
+
+  // Auto-dismiss active achievement unlock celebration toast after 5.5s
+  const activeUnlockNotice = unlockQueue[0] ?? null;
+  useEffect(() => {
+    if (!activeUnlockNotice) return;
+    const timer = window.setTimeout(() => {
+      setUnlockQueue((prev) => prev.slice(1));
+    }, 5500);
+    return () => window.clearTimeout(timer);
+  }, [activeUnlockNotice]);
 
   const carryOverYesterdayTodos = useCallback(() => {
     const todayISO = startOfDay(new Date()).toISOString();
     const nowISO = new Date().toISOString();
-    let moved = 0;
+    const moved = stateRef.current.todos.filter(
+      (t) => !t.isDeleted && t.scope === 'daily' && !t.isCompleted && isBeforeToday(new Date(t.targetDate))
+    ).length;
+    if (moved === 0) return 0;
+
     setTodos((prev) =>
       prev.map((t) => {
         if (!t.isDeleted && t.scope === 'daily' && !t.isCompleted && isBeforeToday(new Date(t.targetDate))) {
-          moved += 1;
           return { ...t, targetDate: todayISO, updatedAt: nowISO };
         }
         return t;
       })
     );
-    if (moved > 0) showToast(`已将 ${moved} 条往日未完成待办顺延至今日`);
+    bumpAchievementCounter('carryOversCompleted');
+    showToast(`已将 ${moved} 条往日未完成待办顺延至今日`);
     return moved;
-  }, [showToast]);
+  }, [bumpAchievementCounter, showToast]);
 
   const rolloverWeekUnfinishedToNextWeek = useCallback(
     (fromAnchor: Date) => {
       const fromWk = weekKey(fromAnchor);
       const nextWeekISO = startOfDay(addingDays(7, fromAnchor)).toISOString();
       const nowISO = new Date().toISOString();
-      let moved = 0;
+      const moved = stateRef.current.todos.filter(
+        (t) =>
+          !t.isDeleted &&
+          t.scope === 'weekly' &&
+          !t.isCompleted &&
+          weekKey(new Date(t.targetDate)) === fromWk
+      ).length;
+      if (moved === 0) {
+        showToast('本周没有未完成的周待办');
+        return 0;
+      }
       setTodos((prev) =>
         prev.map((t) => {
           if (
@@ -742,13 +1149,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
             !t.isCompleted &&
             weekKey(new Date(t.targetDate)) === fromWk
           ) {
-            moved += 1;
             return { ...t, targetDate: nextWeekISO, updatedAt: nowISO };
           }
           return t;
         })
       );
-      showToast(moved > 0 ? `已将 ${moved} 条未完成周待办顺延至下周` : '本周没有未完成的周待办');
+      showToast(`已将 ${moved} 条未完成周待办顺延至下周`);
       return moved;
     },
     [showToast]
@@ -850,10 +1256,11 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const wk = weekKey(anchorDate);
       const md = generateWeeklySummary(anchorDate, stateRef.current.todos, stateRef.current.notes);
       upsertWeeklySummary(wk, md);
+      bumpAchievementCounter('smartSummariesGenerated');
       showToast(`已生成 ${wk} 智能周总结`);
       return md;
     },
-    [upsertWeeklySummary, showToast]
+    [upsertWeeklySummary, bumpAchievementCounter, showToast]
   );
 
   const addQuickNote = useCallback(
@@ -883,12 +1290,101 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     setNotes((prev) => prev.map((n) => (n.id === id ? { ...n, ...patch, updatedAt: nowISO } : n)));
   }, []);
 
-  const deleteNote = useCallback((id: string) => {
-    const nowISO = new Date().toISOString();
-    setNotes((prev) =>
-      prev.map((n) => (n.id === id ? { ...n, isDeleted: true, updatedAt: nowISO } : n))
-    );
-  }, []);
+  const restoreNote = useCallback(
+    (id: string) => {
+      const nowISO = new Date().toISOString();
+      const target = stateRef.current.notes.find((n) => n.id === id);
+      if (!target || !target.isDeleted) return;
+      setNotes((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, isDeleted: false, updatedAt: nowISO } : n))
+      );
+      showToast(`已恢复笔记「${target.title}」`);
+    },
+    [showToast]
+  );
+
+  const permanentlyDeleteNote = useCallback(
+    (id: string) => {
+      setNotes((prev) => prev.filter((n) => n.id !== id));
+      showToast('已永久删除该笔记');
+    },
+    [showToast]
+  );
+
+  const emptyTrash = useCallback(() => {
+    const count =
+      stateRef.current.todos.filter((t) => t.isDeleted).length +
+      stateRef.current.notes.filter((n) => n.isDeleted).length;
+    if (count === 0) return;
+    setTodos((prev) => prev.filter((t) => !t.isDeleted));
+    setNotes((prev) => prev.filter((n) => !n.isDeleted));
+    lastDeletedRef.current = null;
+    showToast(`已清空回收站（永久移除 ${count} 项）`);
+  }, [showToast]);
+
+  const undoLastDelete = useCallback((): boolean => {
+    const last = lastDeletedRef.current;
+    if (!last) return false;
+    if (last.kind === 'todo') {
+      const exists = stateRef.current.todos.find((t) => t.id === last.id && t.isDeleted);
+      if (!exists) {
+        lastDeletedRef.current = null;
+        return false;
+      }
+      restoreTodo(last.id);
+      lastDeletedRef.current = null;
+      return true;
+    }
+    const exists = stateRef.current.notes.find((n) => n.id === last.id && n.isDeleted);
+    if (!exists) {
+      lastDeletedRef.current = null;
+      return false;
+    }
+    restoreNote(last.id);
+    lastDeletedRef.current = null;
+    return true;
+  }, [restoreTodo, restoreNote]);
+
+  const deleteNote = useCallback(
+    (id: string) => {
+      const nowISO = new Date().toISOString();
+      const target = stateRef.current.notes.find((n) => n.id === id);
+      setNotes((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, isDeleted: true, updatedAt: nowISO } : n))
+      );
+      setSelectedNoteId((curr) => (curr === id ? null : curr));
+      if (target) {
+        lastDeletedRef.current = { kind: 'note', id, title: target.title };
+        showToast(`已将「${target.title.slice(0, 18)}${target.title.length > 18 ? '…' : ''}」移入回收站`, {
+          label: '撤销',
+          onClick: () => restoreNote(id)
+        });
+      }
+    },
+    [showToast, restoreNote]
+  );
+
+  const openNote = useCallback(
+    (note: WorkNote) => {
+      setSearchQuery('');
+      if (note.kind === 'quickNote') {
+        setSelectedNoteId(note.id);
+        setActiveSection('notes');
+      } else if (note.kind === 'dailyLog') {
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(note.dateKey);
+        if (m) {
+          setSelectedDay(new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+        }
+        setActiveSection('today');
+      } else if (note.kind === 'weeklySummary') {
+        const parsed = parseCompactDate(note.dateKey);
+        if (parsed) setSelectedWeekAnchor(parsed);
+        setPreferredWeeklyTab('summary');
+        setActiveSection('weekly');
+      }
+    },
+    [setActiveSection]
+  );
 
   const updateTagColor = useCallback((name: string, colorHex: string) => {
     const nowISO = new Date().toISOString();
@@ -903,20 +1399,30 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     );
   }, []);
 
-  const deleteTag = useCallback((name: string) => {
-    const nowISO = new Date().toISOString();
-    setTags((prev) =>
-      prev.map((t) => (t.name === name ? { ...t, isDeleted: true, updatedAt: nowISO } : t))
-    );
-    setTodos((prev) =>
-      prev.map((item) =>
-        item.tags.includes(name)
-          ? { ...item, tags: item.tags.filter((x) => x !== name), updatedAt: nowISO }
-          : item
-      )
-    );
-    setActiveSection('home');
-  }, []);
+  const deleteTag = useCallback(
+    (name: string) => {
+      const nowISO = new Date().toISOString();
+      setTags((prev) =>
+        prev.map((t) => (t.name === name ? { ...t, isDeleted: true, updatedAt: nowISO } : t))
+      );
+      setTodos((prev) =>
+        prev.map((item) =>
+          item.tags.includes(name)
+            ? { ...item, tags: item.tags.filter((x) => x !== name), updatedAt: nowISO }
+            : item
+        )
+      );
+      setNotes((prev) =>
+        prev.map((note) =>
+          note.tags.includes(name)
+            ? { ...note, tags: note.tags.filter((x) => x !== name), updatedAt: nowISO }
+            : note
+        )
+      );
+      setActiveSection('home');
+    },
+    [setActiveSection]
+  );
 
   const allTagGroups = useMemo(() => {
     const ordered: string[] = [];
@@ -942,13 +1448,18 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     (dayKeyStr: string, mark: Omit<CustomDayMark, 'updatedAt'> | null) => {
       const nowISO = new Date().toISOString();
       setCustomDayMarks((prev) => {
-        const next = { ...prev };
         if (!mark) {
-          delete next[dayKeyStr];
-        } else {
-          next[dayKeyStr] = { ...mark, updatedAt: nowISO };
+          const existing = prev[dayKeyStr];
+          if (!existing || existing.isDeleted) return prev;
+          return {
+            ...prev,
+            [dayKeyStr]: { ...existing, isDeleted: true, updatedAt: nowISO }
+          };
         }
-        return next;
+        return {
+          ...prev,
+          [dayKeyStr]: { ...mark, isDeleted: false, updatedAt: nowISO }
+        };
       });
     },
     []
@@ -957,6 +1468,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   // Settings
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
     const merged: AppSettings = { ...stateRef.current.settings, ...patch };
+    stateRef.current.settings = merged;
     setSettings(merged);
     if ('launchAtLogin' in patch) {
       await window.pulseNote.setLaunchAtLogin(Boolean(patch.launchAtLogin));
@@ -969,10 +1481,91 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       notes: stateRef.current.notes,
       tags: stateRef.current.tags,
       customDayMarks: stateRef.current.customDayMarks,
+      achievements: stateRef.current.achievements,
       updatedAt: new Date().toISOString()
     };
     void window.pulseNote.broadcastState({ snapshot, settings: merged });
   }, []);
+
+  const switchStorageFolder = useCallback(
+    async (nextFolder: string) => {
+      flushPendingSave();
+      const targetRead = await window.pulseNote.loadWorkspaceAtFolder(nextFolder);
+      if (targetRead.loadError) {
+        showToast(`目标目录数据损坏，已取消切换：${targetRead.loadError}`);
+        return;
+      }
+
+      const cur = stateRef.current;
+      const localSnapshot: WorkspaceSnapshot = {
+        schemaVersion: 1,
+        todos: cur.todos,
+        notes: cur.notes,
+        tags: cur.tags,
+        customDayMarks: cur.customDayMarks,
+        achievements: cur.achievements,
+        updatedAt: new Date().toISOString()
+      };
+
+      const finalSnapshot = targetRead.snapshot
+        ? mergeSnapshots(localSnapshot, targetRead.snapshot)
+        : localSnapshot;
+
+      const mergedSettings: AppSettings = {
+        ...cur.settings,
+        customStorageFolderPath: nextFolder
+      };
+
+      const nextTags = finalSnapshot.tags.length > 0 ? finalSnapshot.tags : DEFAULT_TAGS;
+      const nextMarks = finalSnapshot.customDayMarks ?? {};
+      const nextAch = finalSnapshot.achievements ?? cur.achievements;
+
+      storageProtectedRef.current = false;
+      setStorageLoadError(null);
+      skipNextSaveRef.current = true;
+      stateRef.current = {
+        todos: finalSnapshot.todos,
+        notes: finalSnapshot.notes,
+        tags: nextTags,
+        customDayMarks: nextMarks,
+        achievements: nextAch,
+        settings: mergedSettings
+      };
+      setTodos(finalSnapshot.todos);
+      setNotes(finalSnapshot.notes);
+      setTags(nextTags);
+      setCustomDayMarks(nextMarks);
+      setAchievements(nextAch);
+      setSettings(mergedSettings);
+
+      const res = await window.pulseNote.saveSettings(mergedSettings);
+      if (res.activeDataPath) setActiveDataPath(res.activeDataPath);
+
+      persistSnapshotNow({
+        todos: finalSnapshot.todos,
+        notes: finalSnapshot.notes,
+        tags: nextTags,
+        customDayMarks: nextMarks,
+        achievements: nextAch,
+        settings: mergedSettings
+      });
+
+      if (targetRead.snapshot) {
+        showToast('已切换数据目录，并与目录内原有工作区数据完成双向合并');
+      } else if (nextFolder) {
+        showToast(`已切换数据存储目录并同步当前数据：${nextFolder}`);
+      } else {
+        showToast('已恢复默认数据存储目录');
+      }
+    },
+    [flushPendingSave, persistSnapshotNow, showToast]
+  );
+
+  const quitAppSafely = useCallback(async () => {
+    flushPendingSave();
+    await new Promise((resolve) => window.setTimeout(resolve, 80));
+    await window.pulseNote.quitApp();
+  }, [flushPendingSave]);
 
   const createTagGroup = useCallback(
     (groupName: string) => {
@@ -1037,6 +1630,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
 
   // Deliver reminder alerts (desktop floating HUD + OS notification)
   const dispatchAlert = useCallback((payload: ReminderAlertPayload, s: AppSettings) => {
+    if (s.playSoundOnReminder) {
+      playReminderChime();
+    }
     if (payload.type === 'todo') {
       const useStrong = payload.todo.reminder?.useStrongAlert ?? s.importantDefaultStrongAlert;
       void window.pulseNote.showNotification({
@@ -1071,9 +1667,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const previewMorningBriefing = useCallback(() => {
     const now = new Date();
     const curTodos = stateRef.current.todos.filter((t) => !t.isDeleted);
-    const yesterday = curTodos.filter(
-      (t) => t.scope === 'daily' && !t.isCompleted && isBeforeToday(new Date(t.targetDate), now)
-    );
+    const includeYesterday = stateRef.current.settings.dailyReminderIncludeYesterdayUnfinished;
+    const yesterday = includeYesterday
+      ? curTodos.filter(
+          (t) => t.scope === 'daily' && !t.isCompleted && isBeforeToday(new Date(t.targetDate), now)
+        )
+      : [];
     const today = curTodos.filter(
       (t) => t.scope === 'daily' && !t.isCompleted && dayKey(new Date(t.targetDate)) === dayKey(now)
     );
@@ -1102,34 +1701,50 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   }, []);
 
   // Reminder polling tick (main window only)
+  // Driven primarily by the native Rust 5s ticker so hidden/backgrounded WebViews never miss reminders,
+  // with a JS interval and focus/visibility listeners as fallback.
   useEffect(() => {
     if (!loaded || isSecondaryWindow) return;
     const tick = () => {
       const { todos: curTodos, settings: curSettings } = stateRef.current;
       const result = evaluateDueReminders(curTodos, curSettings, new Date());
       if (result.didMutate) {
+        stateRef.current.todos = result.updatedTodos;
         setTodos(result.updatedTodos);
-        if (
+        const settingsChanged =
           result.updatedSettings.lastMorningBriefingDayKey !== curSettings.lastMorningBriefingDayKey ||
-          result.updatedSettings.lastWeeklyReminderWeekKey !== curSettings.lastWeeklyReminderWeekKey
-        ) {
+          result.updatedSettings.lastWeeklyReminderWeekKey !== curSettings.lastWeeklyReminderWeekKey;
+        if (settingsChanged) {
+          stateRef.current.settings = result.updatedSettings;
           void updateSettings({
             lastMorningBriefingDayKey: result.updatedSettings.lastMorningBriefingDayKey,
             lastWeeklyReminderWeekKey: result.updatedSettings.lastWeeklyReminderWeekKey
           });
         }
+        persistSnapshotNow({
+          todos: result.updatedTodos,
+          settings: settingsChanged ? result.updatedSettings : curSettings
+        });
       }
       for (const alert of result.triggered) {
         dispatchAlert(alert, curSettings);
       }
     };
+
+    const unsubNativeTick = window.pulseNote.onReminderTick(tick);
+    const onResume = () => tick();
+    window.addEventListener('focus', onResume);
+    document.addEventListener('visibilitychange', onResume);
     const timer = window.setInterval(tick, 15_000);
     const bootTimer = window.setTimeout(tick, 3_500);
     return () => {
+      unsubNativeTick();
+      window.removeEventListener('focus', onResume);
+      document.removeEventListener('visibilitychange', onResume);
       window.clearInterval(timer);
       window.clearTimeout(bootTimer);
     };
-  }, [loaded, isSecondaryWindow, dispatchAlert, updateSettings]);
+  }, [loaded, isSecondaryWindow, dispatchAlert, updateSettings, persistSnapshotNow]);
 
   // Listen to HUD actions & navigation events (main window only)
   useEffect(() => {
@@ -1137,6 +1752,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     const unsubAlert = window.pulseNote.onAlertAction((action: AlertAction) => {
       if (action.kind === 'completeTodo') {
         toggleTodoCompletion(action.todoId);
+        persistSnapshotNow();
         showToast('已完成该待办');
       } else if (action.kind === 'snoozeTodo') {
         snoozeTodo(action.todoId, action.minutes);
@@ -1145,18 +1761,29 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       } else if (action.kind === 'carryOverYesterday') {
         carryOverYesterdayTodos();
       } else if (action.kind === 'generateWeeklySummary') {
-        generateSmartWeeklySummary(new Date());
+        const now = new Date();
+        setSelectedWeekAnchor(startOfDay(now));
+        generateSmartWeeklySummary(now);
+        setPreferredWeeklyTab('summary');
         setActiveSection('weekly');
         void window.pulseNote.showMainWindow({ section: 'weekly' });
       }
     });
 
     const unsubNav = window.pulseNote.onNavigateMain((payload) => {
+      setSearchQuery('');
       if (payload.section) {
-        const valid = ['home', 'calendar', 'today', 'weekly', 'reminders', 'archive', 'notes'];
+        const valid = ['home', 'calendar', 'today', 'weekly', 'reminders', 'archive', 'notes', 'achievements'];
         if (valid.includes(payload.section)) {
           setActiveSectionRaw(payload.section as SidebarSection);
         }
+      } else if (
+        payload.todoId &&
+        (activeSectionRef.current === 'notes' ||
+          activeSectionRef.current === 'archive' ||
+          activeSectionRef.current === 'achievements')
+      ) {
+        setActiveSectionRaw('home');
       }
       if (payload.todoId) {
         setSelectedTodoId(payload.todoId);
@@ -1182,6 +1809,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     carryOverYesterdayTodos,
     generateSmartWeeklySummary,
     previewMorningBriefing,
+    persistSnapshotNow,
+    setActiveSection,
     showToast
   ]);
 
@@ -1206,20 +1835,29 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       res.discoveredTags.forEach((t) => ensureTag(t));
 
       // Deduplicate todos by (scope, dayKey/weekKey, title)
-      setTodos((prev) => {
-        const existingKeys = new Set(
-          prev
-            .filter((t) => !t.isDeleted)
-            .map((t) => `${t.scope}::${t.scope === 'weekly' ? weekKey(new Date(t.targetDate)) : dayKey(new Date(t.targetDate))}::${t.title}`)
-        );
-        const fresh = res.importedTodos.filter((t) => {
-          const key = `${t.scope}::${t.scope === 'weekly' ? weekKey(new Date(t.targetDate)) : dayKey(new Date(t.targetDate))}::${t.title}`;
-          if (existingKeys.has(key)) return false;
-          existingKeys.add(key);
-          return true;
-        });
-        return [...fresh, ...prev];
-      });
+      const existingKeys = new Set(
+        stateRef.current.todos
+          .filter((t) => !t.isDeleted)
+          .map(
+            (t) =>
+              `${t.scope}::${t.scope === 'weekly' ? weekKey(new Date(t.targetDate)) : dayKey(new Date(t.targetDate))}::${t.title}`
+          )
+      );
+      const freshTodos: TodoItem[] = [];
+      let skippedDuplicates = 0;
+      for (const t of res.importedTodos) {
+        const key = `${t.scope}::${t.scope === 'weekly' ? weekKey(new Date(t.targetDate)) : dayKey(new Date(t.targetDate))}::${t.title}`;
+        if (existingKeys.has(key)) {
+          skippedDuplicates += 1;
+          continue;
+        }
+        existingKeys.add(key);
+        freshTodos.push(t);
+      }
+
+      if (freshTodos.length > 0) {
+        setTodos((prev) => [...freshTodos, ...prev]);
+      }
 
       setNotes((prev) => {
         const copy = [...prev];
@@ -1238,11 +1876,16 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         return copy;
       });
 
+      if (res.processedFiles > 0) {
+        bumpAchievementCounter('typoraImportsCompleted');
+      }
+
+      const dupHint = skippedDuplicates > 0 ? `（跳过 ${skippedDuplicates} 条重复）` : '';
       showToast(
-        `已解析 ${res.processedFiles} 个文件：导入 ${res.importedTodos.length} 条待办、${res.importedNotes.length} 篇总结/笔记`
+        `已解析 ${res.processedFiles} 个文件：新增 ${freshTodos.length} 条待办${dupHint}、${res.importedNotes.length} 篇总结/笔记`
       );
     },
-    [ensureTag, showToast]
+    [ensureTag, bumpAchievementCounter, showToast]
   );
 
   const exportWeekMarkdown = useCallback(
@@ -1270,6 +1913,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       todos: stateRef.current.todos,
       notes: stateRef.current.notes,
       tags: stateRef.current.tags,
+      customDayMarks: stateRef.current.customDayMarks,
+      achievements: stateRef.current.achievements,
       updatedAt: new Date().toISOString()
     };
     const res = await window.pulseNote.exportAllMarkdown({ snapshot });
@@ -1283,11 +1928,16 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   // WebDAV Sync
   const triggerWebDAVSync = useCallback(
     async (silent = false) => {
+      if (syncInFlightRef.current) {
+        if (!silent) showToast('正在同步中，请稍候...');
+        return;
+      }
       const curSettings = stateRef.current.settings;
       if (!curSettings.webDAVEnabled) {
         if (!silent) showToast('请先在设置中启用并配置坚果云 WebDAV 同步');
         return;
       }
+      syncInFlightRef.current = true;
       setIsSyncing(true);
       setSyncStatusText('正在同步...');
       try {
@@ -1297,14 +1947,30 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           notes: stateRef.current.notes,
           tags: stateRef.current.tags,
           customDayMarks: stateRef.current.customDayMarks,
+          achievements: stateRef.current.achievements,
           updatedAt: new Date().toISOString()
         };
         const res = await window.pulseNote.webdavSync({ snapshot, settings: curSettings });
         if (res.ok && res.merged) {
-          setTodos(res.merged.todos);
-          setNotes(res.merged.notes);
-          setTags(res.merged.tags.length > 0 ? res.merged.tags : DEFAULT_TAGS);
-          setCustomDayMarks(res.merged.customDayMarks ?? {});
+          // Re-merge with latest in-memory state so edits made while HTTP sync was in flight are never lost
+          const liveNow = stateRef.current;
+          const liveSnapshot: WorkspaceSnapshot = {
+            schemaVersion: 1,
+            todos: liveNow.todos,
+            notes: liveNow.notes,
+            tags: liveNow.tags,
+            customDayMarks: liveNow.customDayMarks,
+            achievements: liveNow.achievements,
+            updatedAt: new Date().toISOString()
+          };
+          const reconciled = mergeSnapshots(liveSnapshot, res.merged);
+          setTodos(reconciled.todos);
+          setNotes(reconciled.notes);
+          setTags(reconciled.tags.length > 0 ? reconciled.tags : DEFAULT_TAGS);
+          setCustomDayMarks(reconciled.customDayMarks ?? {});
+          if (reconciled.achievements) {
+            setAchievements(reconciled.achievements);
+          }
           const hhmm = new Date().toTimeString().slice(0, 5);
           setSyncStatusText(`上次同步 ${hhmm}`);
           if (!silent) showToast(res.message);
@@ -1313,6 +1979,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           if (!silent) showToast(res.message);
         }
       } finally {
+        syncInFlightRef.current = false;
         setIsSyncing(false);
       }
     },
@@ -1350,7 +2017,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   }, []);
 
   const archiveWeeks: ArchiveWeekInfo[] = useMemo(() => {
-    const weekSet = new Set<string>([weekKey(new Date())]);
+    const weekSet = new Set<string>([thisWeekKeyStr]);
     for (const t of activeTodos) weekSet.add(weekKey(new Date(t.targetDate)));
     for (const n of activeNotes) {
       if (n.kind === 'weeklySummary' && /^\d{8}$/.test(n.dateKey)) weekSet.add(n.dateKey);
@@ -1359,7 +2026,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     return [...weekSet]
       .sort((a, b) => b.localeCompare(a))
       .map((wk) => {
-        const anchor = parseCompactDate(wk) ?? new Date();
+        const anchor = parseCompactDate(wk) ?? todayRefDate;
         const wTodos = activeTodos.filter((t) => weekKey(new Date(t.targetDate)) === wk);
         const weeklyList = wTodos.filter((t) => t.scope === 'weekly');
         const dailyList = wTodos.filter((t) => t.scope === 'daily');
@@ -1384,7 +2051,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           summaryPreview: preview
         };
       });
-  }, [activeTodos, activeNotes]);
+  }, [activeTodos, activeNotes, thisWeekKeyStr, todayRefDate]);
 
   const dayActivityFor = useCallback(
     (date: Date): DayActivitySummary => {
@@ -1454,17 +2121,47 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     [dayActivityFor, activeNotes]
   );
 
+  const weeklyProgressMap = useMemo(() => {
+    const map = new Map<string, { completed: number; total: number; children: TodoItem[] }>();
+    for (const t of activeTodos) {
+      const pid = t.parentWeeklyTodoID;
+      if (!pid) continue;
+      let bucket = map.get(pid);
+      if (!bucket) {
+        bucket = { completed: 0, total: 0, children: [] };
+        map.set(pid, bucket);
+      }
+      bucket.children.push(t);
+      bucket.total += 1;
+      if (t.isCompleted) bucket.completed += 1;
+    }
+    return map;
+  }, [activeTodos]);
+
   const weeklyProgressFor = useCallback(
-    (weeklyTodoId: string) => {
-      const children = activeTodos.filter((t) => t.parentWeeklyTodoID === weeklyTodoId);
-      const completed = children.filter((t) => t.isCompleted).length;
-      return { completed, total: children.length, children };
-    },
-    [activeTodos]
+    (weeklyTodoId: string) =>
+      weeklyProgressMap.get(weeklyTodoId) ?? { completed: 0, total: 0, children: [] },
+    [weeklyProgressMap]
+  );
+
+  const achievementOverview = useMemo(
+    () =>
+      buildAchievementOverview({
+        state: achievements,
+        todos,
+        notes,
+        tags,
+        customDayMarks,
+        referenceDate: todayRefDate
+      }),
+    [achievements, todos, notes, tags, customDayMarks, todayRefDate]
   );
 
   const value: AppContextValue = {
     loaded,
+    clockNow,
+    storageLoadError,
+    dismissStorageLoadError,
     todos,
     notes,
     tags,
@@ -1477,6 +2174,11 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     setActiveSection,
     selectedTodoId,
     setSelectedTodoId,
+    selectedNoteId,
+    setSelectedNoteId,
+    preferredWeeklyTab,
+    setPreferredWeeklyTab,
+    openNote,
     selectedDay,
     setSelectedDay,
     selectedWeekAnchor,
@@ -1498,12 +2200,17 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     installDownloadedUpdate,
     dismissUpdateBanner,
     toastMessage,
+    toastAction,
     showToast,
     syncStatusText,
     isSyncing,
     activeTodos,
     activeNotes,
     activeTags,
+    deletedTodos,
+    deletedNotes,
+    todoById,
+    tagByName,
     yesterdayUnfinishedTodos,
     todayPendingCount,
     thisWeekPendingCount,
@@ -1513,6 +2220,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     toggleTodoCompletion,
     updateTodo,
     deleteTodo,
+    restoreTodo,
+    permanentlyDeleteTodo,
     snoozeTodo,
     snoozeTodoToTomorrow,
     carryOverYesterdayTodos,
@@ -1526,6 +2235,10 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     addQuickNote,
     updateNote,
     deleteNote,
+    restoreNote,
+    permanentlyDeleteNote,
+    emptyTrash,
+    undoLastDelete,
     ensureTag,
     updateTagColor,
     updateTagGroup,
@@ -1536,6 +2249,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     deleteTagGroup,
     toggleTagGroupCollapsed,
     updateSettings,
+    switchStorageFolder,
+    quitAppSafely,
     importTyporaFromPicker,
     exportWeekMarkdown,
     exportAllMarkdown,
@@ -1546,7 +2261,13 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     archiveWeeks,
     dayActivityFor,
     monthActivityFor,
-    weeklyProgressFor
+    weeklyProgressFor,
+    achievementState: achievements,
+    achievementOverview,
+    activeUnlockNotice,
+    dismissUnlockNotice,
+    togglePinAchievement,
+    markAllAchievementsSeen
   };
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;

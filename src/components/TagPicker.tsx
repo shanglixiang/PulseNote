@@ -32,14 +32,35 @@ export const TagPicker: React.FC<TagPickerProps> = ({
 
   useLayoutEffect(() => {
     if (!open || !triggerRef.current) return;
-    const rect = triggerRef.current.getBoundingClientRect();
-    const popW = 276;
-    const popH = 340;
-    let left = rect.left;
-    let top = rect.bottom + 6;
-    if (left + popW > window.innerWidth - 10) left = Math.max(10, window.innerWidth - popW - 10);
-    if (top + popH > window.innerHeight - 10) top = Math.max(10, rect.top - popH - 6);
-    setCoords({ top, left });
+    const updatePosition = () => {
+      if (!triggerRef.current) return;
+      const rect = triggerRef.current.getBoundingClientRect();
+      if (rect.bottom < 0 || rect.top > window.innerHeight) {
+        setOpen(false);
+        return;
+      }
+      const popW = 276;
+      const popH = 340;
+      let left = rect.left;
+      let top = rect.bottom + 6;
+      if (left + popW > window.innerWidth - 10) left = Math.max(10, window.innerWidth - popW - 10);
+      if (top + popH > window.innerHeight - 10) top = Math.max(10, rect.top - popH - 6);
+      setCoords({ top, left });
+    };
+
+    updatePosition();
+    const onScroll = (e: Event) => {
+      if (popoverRef.current && e.target instanceof Node && popoverRef.current.contains(e.target)) {
+        return;
+      }
+      updatePosition();
+    };
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', onScroll, true);
+    };
   }, [open]);
 
   useEffect(() => {

@@ -1,11 +1,85 @@
-import { AppSettings, PRIORITY_META, ReminderAlertPayload, TodoItem } from './types';
-import { dateAt, dayKey, isBeforeToday, nextRepeatDate, weekKey } from './dateHelpers';
+import { AppSettings, PRIORITY_META, ReminderAlertPayload, ReminderConfig, TodoItem } from './types';
+import {
+  dateAt,
+  dayKey,
+  isBeforeToday,
+  nextAnchoredRepeatDate,
+  tomorrowMorning,
+  weekKey
+} from './dateHelpers';
 
 export interface ReminderEvaluationOutput {
   triggered: ReminderAlertPayload[];
   updatedTodos: TodoItem[];
   updatedSettings: AppSettings;
   didMutate: boolean;
+}
+
+/**
+ * Returns the actual next scheduled reminder timestamp (taking any active snooze into account).
+ */
+export function getEffectiveReminderISO(reminder?: ReminderConfig | null): string | null {
+  if (!reminder) return null;
+  return reminder.snoozedUntil || reminder.remindAt || null;
+}
+
+/**
+ * Computes the next ReminderConfig after snoozing by `minutes` from `now`.
+ * - For one-time reminders (`repeatRule === 'none'`), updates `remindAt` directly and clears
+ *   `snoozedUntil` so both storage and UI reflect the new scheduled time cleanly.
+ * - For repeating reminders, records the one-off delayed trigger in `snoozedUntil` while keeping
+ *   the regular recurring `remindAt` slot intact (if valid).
+ */
+export function applySnoozeToReminder(
+  existing: ReminderConfig | null | undefined,
+  minutes: number,
+  now: Date = new Date()
+): ReminderConfig {
+  const safeMinutes = Math.max(1, Math.round(minutes));
+  const nextFireISO = new Date(now.getTime() + safeMinutes * 60_000).toISOString();
+  const repeatRule = existing?.repeatRule ?? 'none';
+  const useStrongAlert = existing?.useStrongAlert ?? true;
+
+  if (repeatRule === 'none') {
+    return {
+      isEnabled: true,
+      remindAt: nextFireISO,
+      repeatRule: 'none',
+      useStrongAlert,
+      snoozedUntil: null,
+      lastTriggeredAt: null
+    };
+  }
+
+  const hasValidRemindAt = Boolean(existing?.remindAt && !Number.isNaN(Date.parse(existing.remindAt)));
+  return {
+    isEnabled: true,
+    remindAt: hasValidRemindAt ? existing!.remindAt : nextFireISO,
+    repeatRule,
+    useStrongAlert,
+    snoozedUntil: nextFireISO,
+    lastTriggeredAt: null
+  };
+}
+
+/**
+ * Computes the next ReminderConfig after deferring a reminder to tomorrow morning.
+ */
+export function applySnoozeToTomorrow(
+  existing: ReminderConfig | null | undefined,
+  hour: number,
+  minute: number,
+  now: Date = new Date()
+): ReminderConfig {
+  const nextMorning = tomorrowMorning(hour, minute, now).toISOString();
+  return {
+    isEnabled: true,
+    remindAt: nextMorning,
+    repeatRule: existing?.repeatRule ?? 'none',
+    useStrongAlert: existing?.useStrongAlert ?? true,
+    snoozedUntil: null,
+    lastTriggeredAt: null
+  };
 }
 
 export function evaluateDueReminders(
@@ -24,7 +98,10 @@ export function evaluateDueReminders(
       return item;
     }
 
-    const fireISO = item.reminder.snoozedUntil || item.reminder.remindAt;
+    const fireISO = getEffectiveReminderISO(item.reminder);
+    if (!fireISO) {
+      return item;
+    }
     const fireDate = new Date(fireISO);
     if (Number.isNaN(fireDate.getTime()) || fireDate.getTime() > now.getTime()) {
       return item;
@@ -37,7 +114,18 @@ export function evaluateDueReminders(
       }
     }
 
-    const nextDate = nextRepeatDate(item.reminder.repeatRule, now);
+    const isSnoozedFire = Boolean(item.reminder.snoozedUntil);
+    const scheduledMs = Date.parse(item.reminder.remindAt);
+    const keepFutureRepeatSlot =
+      isSnoozedFire &&
+      item.reminder.repeatRule !== 'none' &&
+      !Number.isNaN(scheduledMs) &&
+      scheduledMs > now.getTime();
+
+    const scheduledDate = !Number.isNaN(scheduledMs) ? new Date(scheduledMs) : null;
+    const nextDate = keepFutureRepeatSlot
+      ? new Date(scheduledMs)
+      : nextAnchoredRepeatDate(item.reminder.repeatRule, scheduledDate, now);
     const updatedReminder = {
       ...item.reminder,
       lastTriggeredAt: nowISO,

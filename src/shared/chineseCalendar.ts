@@ -119,7 +119,8 @@ export function getDayScheduleInfo(
   customDayMarks?: Record<string, CustomDayMark>
 ): DayScheduleInfo {
   const dk = dayKey(date);
-  const custom = customDayMarks?.[dk];
+  const rawCustom = customDayMarks?.[dk];
+  const custom = rawCustom && !rawCustom.isDeleted ? rawCustom : undefined;
 
   if (custom) {
     if (custom.kind === 'compOff') {

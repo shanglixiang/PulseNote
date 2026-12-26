@@ -70,7 +70,23 @@ export function compareSemver(a: string, b: string): number {
   if (!pa.prerelease && pb.prerelease) return 1;
   if (pa.prerelease && !pb.prerelease) return -1;
   if (pa.prerelease && pb.prerelease) {
-    return pa.prerelease === pb.prerelease ? 0 : pa.prerelease > pb.prerelease ? 1 : -1;
+    const aParts = pa.prerelease.split('.');
+    const bParts = pb.prerelease.split('.');
+    const len = Math.max(aParts.length, bParts.length);
+    for (let i = 0; i < len; i += 1) {
+      const aPart = aParts[i];
+      const bPart = bParts[i];
+      if (aPart === undefined) return -1;
+      if (bPart === undefined) return 1;
+      const aNum = /^\d+$/.test(aPart) ? Number(aPart) : null;
+      const bNum = /^\d+$/.test(bPart) ? Number(bPart) : null;
+      if (aNum !== null && bNum !== null) {
+        if (aNum !== bNum) return aNum > bNum ? 1 : -1;
+      } else if (aPart !== bPart) {
+        return aPart > bPart ? 1 : -1;
+      }
+    }
+    return 0;
   }
   return 0;
 }
@@ -105,9 +121,8 @@ export function selectPlatformReleaseAsset(
       );
     }
     return (
-      dmgs.find((a) => /x64|intel/i.test(a.name)) ??
-      dmgs.find((a) => !/arm64/i.test(a.name)) ??
-      dmgs[0] ??
+      dmgs.find((a) => /x64|intel|x86_64/i.test(a.name)) ??
+      dmgs.find((a) => !/arm64|aarch64|apple/i.test(a.name)) ??
       null
     );
   }

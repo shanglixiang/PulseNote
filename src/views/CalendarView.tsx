@@ -50,6 +50,7 @@ const ALL_CALENDAR_VIEWS: Array<{ id: CalendarViewMode; label: string }> = [
 
 export const CalendarView: React.FC = () => {
   const {
+    clockNow,
     activeTodos,
     settings,
     updateSettings,
@@ -60,6 +61,8 @@ export const CalendarView: React.FC = () => {
     dailyLogFor,
     upsertDailyLog,
     weeklySummaryFor,
+    selectedDay,
+    setSelectedDay,
     setActiveSection,
     setSelectedWeekAnchor,
     showToast
@@ -75,8 +78,22 @@ export const CalendarView: React.FC = () => {
   );
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const customizerRef = useRef<HTMLDivElement | null>(null);
-  const [anchorDate, setAnchorDate] = useState<Date>(() => startOfDay(new Date()));
-  const [focusedDay, setFocusedDay] = useState<Date>(() => startOfDay(new Date()));
+  const [anchorDate, setAnchorDate] = useState<Date>(() => startOfDay(selectedDay));
+  const [focusedDay, setFocusedDay] = useState<Date>(() => startOfDay(selectedDay));
+
+  const selectedDayKey = dayKey(selectedDay);
+  useEffect(() => {
+    const next = startOfDay(selectedDay);
+    setFocusedDay((curr) => (dayKey(curr) === selectedDayKey ? curr : next));
+    setAnchorDate((curr) => (dayKey(curr) === selectedDayKey ? curr : next));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedDayKey]);
+
+  const selectDay = (d: Date) => {
+    const clean = startOfDay(d);
+    setFocusedDay(clean);
+    setSelectedDay(clean);
+  };
 
   useEffect(() => {
     if (!enabledViews.includes(mode)) {
@@ -113,7 +130,7 @@ export const CalendarView: React.FC = () => {
     });
   };
 
-  const today = startOfDay(new Date());
+  const today = startOfDay(clockNow);
 
   const handleStep = (delta: number) => {
     if (mode === 'month') {
@@ -122,14 +139,14 @@ export const CalendarView: React.FC = () => {
       setAnchorDate((d) => addingWeeks(delta, d));
     } else {
       const next = addingDays(delta, focusedDay);
-      setFocusedDay(next);
+      selectDay(next);
       setAnchorDate(next);
     }
   };
 
   const handleGoToday = () => {
     setAnchorDate(today);
-    setFocusedDay(today);
+    selectDay(today);
   };
 
   const monthSummary = useMemo(() => monthActivityFor(anchorDate), [monthActivityFor, anchorDate]);
@@ -165,7 +182,9 @@ export const CalendarView: React.FC = () => {
 
   const focusedDayKey = dayKey(focusedDay);
   const focusedSchedule = getDayScheduleInfo(focusedDay, customDayMarks);
-  const focusedCustomMark = customDayMarks[focusedDayKey] ?? null;
+  const rawFocusedCustomMark = customDayMarks[focusedDayKey];
+  const focusedCustomMark =
+    rawFocusedCustomMark && !rawFocusedCustomMark.isDeleted ? rawFocusedCustomMark : null;
 
   const scheduleCellClass = (kind: DayScheduleKind): string => {
     if (kind === 'statutoryHoliday' || kind === 'customHoliday') return ' is-holiday';
@@ -515,9 +534,9 @@ export const CalendarView: React.FC = () => {
                       className={`calendar-cell${scheduleCellClass(sched.kind)}${
                         inMonth ? '' : ' outside'
                       }${isSelected ? ' selected' : ''}`}
-                      onClick={() => setFocusedDay(d)}
+                      onClick={() => selectDay(d)}
                       onDoubleClick={() => {
-                        setFocusedDay(d);
+                        selectDay(d);
                         setAnchorDate(d);
                         setMode('day');
                       }}
@@ -823,7 +842,7 @@ export const CalendarView: React.FC = () => {
                         type="button"
                         className="btn btn-ghost btn-sm"
                         onClick={() => {
-                          setFocusedDay(d);
+                          selectDay(d);
                           setAnchorDate(d);
                           setMode('day');
                         }}

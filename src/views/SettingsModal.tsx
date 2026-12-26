@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowUpCircle,
   Bell,
+  Check,
   CheckCircle2,
   Cloud,
   Download,
@@ -11,6 +12,7 @@ import {
   FolderOpen,
   LayoutGrid,
   Palette,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
@@ -42,13 +44,17 @@ const SIDEBAR_MODULE_META: Array<{ id: SidebarModuleId; label: string }> = [
   { id: 'weekly', label: '本周看板与总结' },
   { id: 'reminders', label: '重要与自定义提醒' },
   { id: 'archive', label: '历史周报归档' },
-  { id: 'notes', label: '标签便签' }
+  { id: 'notes', label: '标签便签' },
+  { id: 'achievements', label: '成就殿堂' }
 ];
 
 export const SettingsModal: React.FC = () => {
   const {
     settings,
     updateSettings,
+    switchStorageFolder,
+    activeSection,
+    setActiveSection,
     settingsOpen,
     setSettingsOpen,
     settingsInitialTab,
@@ -71,6 +77,7 @@ export const SettingsModal: React.FC = () => {
     showToast,
     allTagGroups,
     createTagGroup,
+    renameTagGroup,
     deleteTagGroup
   } = useApp();
 
@@ -78,12 +85,75 @@ export const SettingsModal: React.FC = () => {
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [newGroupInput, setNewGroupInput] = useState('');
+  const [editingGroup, setEditingGroup] = useState<string | null>(null);
+  const [editingGroupName, setEditingGroupName] = useState('');
+
+  // Local drafts for free-text fields so typing doesn't flush settings.json & IPC broadcast per keystroke
+  const [webdavUrlDraft, setWebdavUrlDraft] = useState(settings.webDAVServerURL);
+  const [webdavUserDraft, setWebdavUserDraft] = useState(settings.webDAVUsername);
+  const [webdavPassDraft, setWebdavPassDraft] = useState(settings.webDAVPassword);
+  const [webdavFolderDraft, setWebdavFolderDraft] = useState(settings.webDAVRemoteFolder);
+  const [mirrorDraft, setMirrorDraft] = useState(settings.updateMirrorPrefix);
 
   useEffect(() => {
     if (settingsOpen) {
       setTab(settingsInitialTab);
+      setWebdavUrlDraft(settings.webDAVServerURL);
+      setWebdavUserDraft(settings.webDAVUsername);
+      setWebdavPassDraft(settings.webDAVPassword);
+      setWebdavFolderDraft(settings.webDAVRemoteFolder);
+      setMirrorDraft(settings.updateMirrorPrefix);
+      setEditingGroup(null);
     }
-  }, [settingsOpen, settingsInitialTab]);
+  }, [
+    settingsOpen,
+    settingsInitialTab,
+    settings.webDAVServerURL,
+    settings.webDAVUsername,
+    settings.webDAVPassword,
+    settings.webDAVRemoteFolder,
+    settings.updateMirrorPrefix
+  ]);
+
+  const flushTextDrafts = useCallback(async () => {
+    const patch: Partial<typeof settings> = {};
+    if (webdavUrlDraft !== settings.webDAVServerURL) patch.webDAVServerURL = webdavUrlDraft.trim();
+    if (webdavUserDraft !== settings.webDAVUsername) patch.webDAVUsername = webdavUserDraft.trim();
+    if (webdavPassDraft !== settings.webDAVPassword) patch.webDAVPassword = webdavPassDraft;
+    if (webdavFolderDraft !== settings.webDAVRemoteFolder) {
+      patch.webDAVRemoteFolder = webdavFolderDraft.trim() || 'PulseNote';
+    }
+    if (mirrorDraft !== settings.updateMirrorPrefix) patch.updateMirrorPrefix = mirrorDraft.trim();
+    if (Object.keys(patch).length > 0) {
+      await updateSettings(patch);
+    }
+    return { ...settings, ...patch };
+  }, [
+    webdavUrlDraft,
+    webdavUserDraft,
+    webdavPassDraft,
+    webdavFolderDraft,
+    mirrorDraft,
+    settings,
+    updateSettings
+  ]);
+
+  const closeModal = useCallback(() => {
+    void flushTextDrafts();
+    setSettingsOpen(false);
+  }, [flushTextDrafts, setSettingsOpen]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        closeModal();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [settingsOpen, closeModal]);
 
   if (!settingsOpen) return null;
 
@@ -91,18 +161,23 @@ export const SettingsModal: React.FC = () => {
     setTestingConn(true);
     setTestResult(null);
     try {
-      const res = await window.pulseNote.webdavTest(settings);
+      const effectiveSettings = await flushTextDrafts();
+      const res = await window.pulseNote.webdavTest(effectiveSettings);
       setTestResult(res);
     } finally {
       setTestingConn(false);
     }
   };
 
+  const handleSyncNow = async () => {
+    await flushTextDrafts();
+    await triggerWebDAVSync(false);
+  };
+
   const handlePickCustomDataFolder = async () => {
     const picked = await window.pulseNote.pickFolder('选择自定义本地数据目录（可选云盘同步文件夹）');
     if (picked) {
-      await updateSettings({ customStorageFolderPath: picked });
-      showToast(`已切换数据存储目录为：${picked}`);
+      await switchStorageFolder(picked);
     }
   };
 
@@ -115,14 +190,14 @@ export const SettingsModal: React.FC = () => {
   };
 
   return (
-    <div className="modal-backdrop" onClick={() => setSettingsOpen(false)}>
+    <div className="modal-backdrop" onClick={closeModal}>
       <div className="modal-window" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
           <strong style={{ fontSize: 15 }}>轻笺 PulseNote · 偏好设置</strong>
           <button
             type="button"
             className="btn btn-ghost btn-icon"
-            onClick={() => setSettingsOpen(false)}
+            onClick={closeModal}
           >
             <X size={16} />
           </button>
@@ -406,6 +481,9 @@ export const SettingsModal: React.FC = () => {
                               ? [...settings.hiddenSidebarModules, m.id]
                               : settings.hiddenSidebarModules.filter((x) => x !== m.id);
                             void updateSettings({ hiddenSidebarModules: nextHidden });
+                            if (visible && activeSection === m.id) {
+                              setActiveSection('home');
+                            }
                           }}
                         >
                           {visible ? '✓ ' : ''}
@@ -443,29 +521,79 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </form>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
-                    {allTagGroups.map((g) => (
-                      <span
-                        key={g}
-                        className="badge"
-                        style={{
-                          background: 'var(--bg-input)',
-                          border: '1px solid var(--border)',
-                          color: 'var(--text-primary)',
-                          padding: '4px 9px',
-                          fontSize: 12
-                        }}
-                      >
-                        {g}
-                        <button
-                          type="button"
-                          onClick={() => deleteTagGroup(g)}
-                          title="解散分组（保留标签）"
-                          style={{ marginLeft: 5, color: '#ef4444', display: 'inline-flex' }}
+                    {allTagGroups.map((g) =>
+                      editingGroup === g ? (
+                        <form
+                          key={g}
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            renameTagGroup(g, editingGroupName);
+                            setEditingGroup(null);
+                          }}
                         >
-                          <Trash2 size={11} />
-                        </button>
-                      </span>
-                    ))}
+                          <input
+                            autoFocus
+                            className="input"
+                            style={{ width: 120, height: 26, fontSize: 12, padding: '0 7px' }}
+                            value={editingGroupName}
+                            onChange={(e) => setEditingGroupName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setEditingGroup(null);
+                              }
+                            }}
+                          />
+                          <button type="submit" className="btn btn-primary btn-icon" style={{ width: 24, height: 24 }} title="保存">
+                            <Check size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            style={{ width: 24, height: 24 }}
+                            onClick={() => setEditingGroup(null)}
+                            title="取消"
+                          >
+                            <X size={12} />
+                          </button>
+                        </form>
+                      ) : (
+                        <span
+                          key={g}
+                          className="badge"
+                          style={{
+                            background: 'var(--bg-input)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-primary)',
+                            padding: '4px 9px',
+                            fontSize: 12,
+                            gap: 5
+                          }}
+                        >
+                          {g}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingGroup(g);
+                              setEditingGroupName(g);
+                            }}
+                            title="重命名分组"
+                            style={{ color: 'var(--text-muted)', display: 'inline-flex' }}
+                          >
+                            <Pencil size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteTagGroup(g)}
+                            title="解散分组（保留标签）"
+                            style={{ color: '#ef4444', display: 'inline-flex' }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </span>
+                      )
+                    )}
                   </div>
                 </div>
               </>
@@ -503,7 +631,7 @@ export const SettingsModal: React.FC = () => {
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={() => void updateSettings({ customStorageFolderPath: '' })}
+                        onClick={() => void switchStorageFolder('')}
                       >
                         恢复默认（{defaultDataPath.split(/[\\/]/).slice(-2).join('/')}）
                       </button>
@@ -536,9 +664,11 @@ export const SettingsModal: React.FC = () => {
                       onChange={(e) => {
                         const preset = e.target.value as CloudPreset;
                         const def = CLOUD_PRESETS.find((c) => c.id === preset);
+                        const nextUrl = def ? def.defaultURL : webdavUrlDraft;
+                        setWebdavUrlDraft(nextUrl);
                         void updateSettings({
                           cloudPreset: preset,
-                          webDAVServerURL: def ? def.defaultURL : settings.webDAVServerURL
+                          webDAVServerURL: nextUrl
                         });
                       }}
                     >
@@ -554,8 +684,9 @@ export const SettingsModal: React.FC = () => {
                     <span className="field-label">服务器地址</span>
                     <input
                       className="input"
-                      value={settings.webDAVServerURL}
-                      onChange={(e) => void updateSettings({ webDAVServerURL: e.target.value })}
+                      value={webdavUrlDraft}
+                      onChange={(e) => setWebdavUrlDraft(e.target.value)}
+                      onBlur={() => void flushTextDrafts()}
                       placeholder="https://dav.jianguoyun.com/dav/"
                     />
                   </div>
@@ -565,8 +696,9 @@ export const SettingsModal: React.FC = () => {
                       <span className="field-label">账号（邮箱）</span>
                       <input
                         className="input"
-                        value={settings.webDAVUsername}
-                        onChange={(e) => void updateSettings({ webDAVUsername: e.target.value })}
+                        value={webdavUserDraft}
+                        onChange={(e) => setWebdavUserDraft(e.target.value)}
+                        onBlur={() => void flushTextDrafts()}
                         placeholder="your@email.com"
                       />
                     </div>
@@ -575,8 +707,9 @@ export const SettingsModal: React.FC = () => {
                       <input
                         type="password"
                         className="input"
-                        value={settings.webDAVPassword}
-                        onChange={(e) => void updateSettings({ webDAVPassword: e.target.value })}
+                        value={webdavPassDraft}
+                        onChange={(e) => setWebdavPassDraft(e.target.value)}
+                        onBlur={() => void flushTextDrafts()}
                         placeholder="坚果云第三方应用密码"
                       />
                     </div>
@@ -587,8 +720,9 @@ export const SettingsModal: React.FC = () => {
                       <span className="field-label">云端目录名</span>
                       <input
                         className="input"
-                        value={settings.webDAVRemoteFolder}
-                        onChange={(e) => void updateSettings({ webDAVRemoteFolder: e.target.value })}
+                        value={webdavFolderDraft}
+                        onChange={(e) => setWebdavFolderDraft(e.target.value)}
+                        onBlur={() => void flushTextDrafts()}
                       />
                     </div>
                     <div className="field-group">
@@ -599,11 +733,13 @@ export const SettingsModal: React.FC = () => {
                         max={120}
                         className="input"
                         value={settings.webDAVAutoSyncMinutes}
-                        onChange={(e) =>
-                          void updateSettings({
-                            webDAVAutoSyncMinutes: Math.max(0, Number(e.target.value))
-                          })
-                        }
+                        onChange={(e) => {
+                          const num = Number(e.target.value);
+                          const clamped = Number.isFinite(num)
+                            ? Math.min(120, Math.max(0, Math.round(num)))
+                            : 0;
+                          void updateSettings({ webDAVAutoSyncMinutes: clamped });
+                        }}
                       />
                     </div>
                   </div>
@@ -621,7 +757,7 @@ export const SettingsModal: React.FC = () => {
                       type="button"
                       className="btn btn-primary btn-sm"
                       disabled={isSyncing}
-                      onClick={() => void triggerWebDAVSync(false)}
+                      onClick={() => void handleSyncNow()}
                     >
                       <RefreshCw size={13} /> {isSyncing ? '同步中...' : '立即双向同步'}
                     </button>
@@ -686,11 +822,15 @@ export const SettingsModal: React.FC = () => {
                     <button
                       type="button"
                       className={`switch${settings.autoExportMarkdownMirror ? ' on' : ''}`}
-                      onClick={() =>
+                      onClick={() => {
+                        if (!settings.autoExportMarkdownMirror && !settings.markdownMirrorFolderPath) {
+                          void handlePickMirrorFolder();
+                          return;
+                        }
                         void updateSettings({
                           autoExportMarkdownMirror: !settings.autoExportMarkdownMirror
-                        })
-                      }
+                        });
+                      }}
                     >
                       <span className="switch-knob" />
                     </button>
@@ -813,6 +953,46 @@ export const SettingsModal: React.FC = () => {
                     className={`switch${settings.showMenuBarCount ? ' on' : ''}`}
                     onClick={() =>
                       void updateSettings({ showMenuBarCount: !settings.showMenuBarCount })
+                    }
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+
+                <div className="switch-row">
+                  <div>
+                    <strong>首页工作台显示成就成长条</strong>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      在首页展示当前成长等级、工作日连胜与固定展示徽章
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch${settings.showHomeAchievementStrip ? ' on' : ''}`}
+                    onClick={() =>
+                      void updateSettings({
+                        showHomeAchievementStrip: !settings.showHomeAchievementStrip
+                      })
+                    }
+                  >
+                    <span className="switch-knob" />
+                  </button>
+                </div>
+
+                <div className="switch-row">
+                  <div>
+                    <strong>解锁新成就时弹出庆祝提示</strong>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      完成待办、写日志或周总结达成新成就时，在右下角展示轻盈解锁提示
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`switch${settings.achievementToastsEnabled ? ' on' : ''}`}
+                    onClick={() =>
+                      void updateSettings({
+                        achievementToastsEnabled: !settings.achievementToastsEnabled
+                      })
                     }
                   >
                     <span className="switch-knob" />
@@ -1056,8 +1236,9 @@ export const SettingsModal: React.FC = () => {
                     <span className="field-label">GitHub 安装包下载加速镜像前缀（可选）</span>
                     <input
                       className="input"
-                      value={settings.updateMirrorPrefix}
-                      onChange={(e) => void updateSettings({ updateMirrorPrefix: e.target.value })}
+                      value={mirrorDraft}
+                      onChange={(e) => setMirrorDraft(e.target.value)}
+                      onBlur={() => void flushTextDrafts()}
                       placeholder="留空则直连 GitHub；如国内下载慢可填镜像前缀，例如 https://gh-proxy.com/"
                     />
                   </div>

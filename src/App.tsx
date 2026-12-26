@@ -1,20 +1,25 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ArrowUpCircle,
   BellRing,
   CalendarDays,
   ChevronDown,
   ChevronRight,
+  FolderOpen,
   FolderPlus,
   Home,
   Layers,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   StickyNote,
   Sun,
+  Trash2,
+  Trophy,
   X
 } from 'lucide-react';
 import { DEFAULT_TAG_GROUP, SidebarModuleId, TagItem } from './shared/types';
@@ -27,14 +32,17 @@ import { RemindersHubView } from './views/RemindersHubView';
 import { ArchiveView } from './views/ArchiveView';
 import { NotesView } from './views/NotesView';
 import { TagView } from './views/TagView';
+import { AchievementsView } from './views/AchievementsView';
 import { SettingsModal } from './views/SettingsModal';
 import { TrayPopoverApp } from './views/TrayPopoverApp';
 import { FloatingAlertApp } from './views/FloatingAlertApp';
 import { TodoInspector } from './components/TodoInspector';
 import { TodoRow } from './components/TodoRow';
+import { AchievementToast } from './components/AchievementToast';
 
 const SearchResultsView: React.FC = () => {
-  const { searchQuery, setSearchQuery, activeTodos, activeNotes, sortTodosForDashboard } = useApp();
+  const { searchQuery, setSearchQuery, activeTodos, activeNotes, sortTodosForDashboard, openNote } =
+    useApp();
   const q = searchQuery.trim().toLowerCase();
 
   const matchedTodos = useMemo(
@@ -97,20 +105,26 @@ const SearchResultsView: React.FC = () => {
             </h3>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
               {matchedNotes.map((n) => (
-                <div
+                <button
                   key={n.id}
+                  type="button"
+                  onClick={() => openNote(n)}
                   style={{
+                    textAlign: 'left',
                     padding: 10,
                     borderRadius: 8,
                     background: 'var(--bg-input)',
-                    border: '1px solid var(--border)'
+                    border: '1px solid var(--border)',
+                    cursor: 'pointer'
                   }}
                 >
-                  <div style={{ fontWeight: 600, marginBottom: 4 }}>{n.title}</div>
+                  <div style={{ fontWeight: 600, marginBottom: 4, color: 'var(--text-primary)' }}>
+                    {n.title}
+                  </div>
                   <div style={{ fontSize: 12, color: 'var(--text-secondary)', whiteSpace: 'pre-wrap' }}>
                     {n.content.slice(0, 260)}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </section>
@@ -120,14 +134,151 @@ const SearchResultsView: React.FC = () => {
   );
 };
 
+const TrashModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, onClose }) => {
+  const {
+    deletedTodos,
+    deletedNotes,
+    restoreTodo,
+    restoreNote,
+    permanentlyDeleteTodo,
+    permanentlyDeleteNote,
+    emptyTrash
+  } = useApp();
+
+  if (!open) return null;
+  const total = deletedTodos.length + deletedNotes.length;
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="modal-window"
+        style={{ width: 'min(600px, 90vw)', height: 'min(520px, 84vh)' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+            <Trash2 size={16} color="var(--text-secondary)" />
+            <strong style={{ fontSize: 15 }}>回收站（{total}）</strong>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            {total > 0 && (
+              <button type="button" className="btn btn-danger btn-sm" onClick={emptyTrash}>
+                清空回收站
+              </button>
+            )}
+            <button type="button" className="btn btn-ghost btn-icon" onClick={onClose}>
+              <X size={16} />
+            </button>
+          </div>
+        </div>
+
+        <div className="modal-pane">
+          {total === 0 ? (
+            <div className="empty-state" style={{ marginTop: 48 }}>
+              <Trash2 size={30} />
+              <div>回收站空空如也</div>
+              <div style={{ fontSize: 12 }}>误删的待办与便签会暂存在此处，可随时恢复</div>
+            </div>
+          ) : (
+            <>
+              {deletedTodos.length > 0 && (
+                <div>
+                  <div className="field-label" style={{ marginBottom: 8 }}>
+                    已删除待办（{deletedTodos.length}）
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {deletedTodos.map((item) => (
+                      <div key={item.id} className="trash-item">
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="todo-title" style={{ fontSize: 13 }}>
+                            {item.title}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            {item.scope === 'weekly' ? '周重点' : '日待办'} · 删除于{' '}
+                            {new Date(item.updatedAt).toLocaleString('zh-CN')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => restoreTodo(item.id)}
+                        >
+                          <RotateCcw size={12} /> 恢复
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          style={{ color: '#ef4444' }}
+                          title="永久删除"
+                          onClick={() => permanentlyDeleteTodo(item.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {deletedNotes.length > 0 && (
+                <div>
+                  <div className="field-label" style={{ marginBottom: 8 }}>
+                    已删除便签与笔记（{deletedNotes.length}）
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {deletedNotes.map((note) => (
+                      <div key={note.id} className="trash-item">
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div className="todo-title" style={{ fontSize: 13 }}>
+                            {note.title || '未命名便签'}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+                            删除于 {new Date(note.updatedAt).toLocaleString('zh-CN')}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => restoreNote(note.id)}
+                        >
+                          <RotateCcw size={12} /> 恢复
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon"
+                          style={{ color: '#ef4444' }}
+                          title="永久删除"
+                          onClick={() => permanentlyDeleteNote(note.id)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 const MainWorkspaceShell: React.FC = () => {
   const {
     loaded,
+    storageLoadError,
+    dismissStorageLoadError,
     activeSection,
     setActiveSection,
+    selectedTodoId,
+    setSelectedTodoId,
     activeTodos,
     activeNotes,
     activeTags,
+    deletedTodos,
+    deletedNotes,
     allTagGroups,
     homePendingCount,
     todayPendingCount,
@@ -136,6 +287,7 @@ const MainWorkspaceShell: React.FC = () => {
     archiveWeeks,
     searchQuery,
     setSearchQuery,
+    settingsOpen,
     openSettingsTab,
     updateInfo,
     updateBannerDismissed,
@@ -146,7 +298,10 @@ const MainWorkspaceShell: React.FC = () => {
     settings,
     triggerWebDAVSync,
     isSyncing,
-    toastMessage
+    toastMessage,
+    toastAction,
+    undoLastDelete,
+    achievementOverview
   } = useApp();
 
   const [addingTag, setAddingTag] = useState(false);
@@ -156,11 +311,98 @@ const MainWorkspaceShell: React.FC = () => {
   const [addingGroup, setAddingGroup] = useState(false);
   const [newGroupName, setNewGroupName] = useState('');
   const [tagSearch, setTagSearch] = useState('');
+  const [trashOpen, setTrashOpen] = useState(false);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const isMac = window.pulseNote?.platform === 'darwin';
 
+  const trashCount = deletedTodos.length + deletedNotes.length;
   const quickNotesCount = activeNotes.filter((n) => n.kind === 'quickNote').length;
   const hiddenModules = settings.hiddenSidebarModules || [];
   const isModuleVisible = (id: SidebarModuleId) => !hiddenModules.includes(id);
+
+  // Precompute pending todo count per tag in a single O(N) pass
+  const tagPendingCountMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of activeTodos) {
+      if (t.isCompleted) continue;
+      for (const name of t.tags) {
+        map.set(name, (map.get(name) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [activeTodos]);
+
+  // Global keyboard shortcuts (Cmd/Ctrl+K/F search, Cmd/Ctrl+, settings, Cmd/Ctrl+1..8 sections, Cmd/Ctrl+Z undo delete, Esc)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = isMac ? e.metaKey : e.ctrlKey;
+      const target = e.target as HTMLElement | null;
+      const isEditable =
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLTextAreaElement ||
+        target instanceof HTMLSelectElement ||
+        Boolean(target?.isContentEditable);
+
+      if (mod && !e.altKey && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'f')) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (mod && !e.altKey && e.key === ',') {
+        e.preventDefault();
+        openSettingsTab('reminders');
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && !isEditable) {
+        if (undoLastDelete()) {
+          e.preventDefault();
+        }
+        return;
+      }
+
+      if (mod && !e.shiftKey && !e.altKey && /^[1-8]$/.test(e.key) && !isEditable) {
+        const visibleSections: SidebarSection[] = [
+          'home',
+          ...(['calendar', 'today', 'weekly', 'reminders', 'archive', 'notes', 'achievements'] as SidebarModuleId[])
+            .filter((id) => !(settings.hiddenSidebarModules || []).includes(id))
+        ];
+        const idx = Number(e.key) - 1;
+        if (visibleSections[idx]) {
+          e.preventDefault();
+          setSearchQuery('');
+          setActiveSection(visibleSections[idx]);
+        }
+        return;
+      }
+
+      if (e.key === 'Escape' && !settingsOpen) {
+        if (trashOpen) {
+          setTrashOpen(false);
+        } else if (selectedTodoId) {
+          setSelectedTodoId(null);
+        } else if (searchQuery) {
+          setSearchQuery('');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isMac,
+    settingsOpen,
+    trashOpen,
+    selectedTodoId,
+    searchQuery,
+    settings.hiddenSidebarModules,
+    openSettingsTab,
+    undoLastDelete,
+    setActiveSection,
+    setSelectedTodoId,
+    setSearchQuery
+  ]);
 
   const normalizedTagQuery = tagSearch.trim().replace(/^#/, '').toLowerCase();
 
@@ -254,9 +496,10 @@ const MainWorkspaceShell: React.FC = () => {
         <div className="sidebar-search">
           <Search size={13} />
           <input
+            ref={searchInputRef}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="搜索待办、周报、便签..."
+            placeholder={isMac ? '搜索待办、周报、便签 (⌘K)...' : '搜索待办、周报、便签 (Ctrl+K)...'}
           />
           {searchQuery && (
             <button
@@ -373,6 +616,27 @@ const MainWorkspaceShell: React.FC = () => {
               <StickyNote size={15} />
               <span className="nav-item-label">标签便签</span>
               {quickNotesCount > 0 && <span className="nav-badge">{quickNotesCount}</span>}
+            </button>
+          )}
+
+          {isModuleVisible('achievements') && (
+            <button
+              type="button"
+              className={`nav-item${isSectionActive('achievements') && !searchQuery ? ' active' : ''}`}
+              onClick={() => {
+                setSearchQuery('');
+                setActiveSection('achievements');
+              }}
+            >
+              <Trophy size={15} />
+              <span className="nav-item-label">成就殿堂</span>
+              {achievementOverview.unseenCount > 0 ? (
+                <span className="nav-badge ach-unseen">+{achievementOverview.unseenCount}</span>
+              ) : (
+                <span className="nav-badge">
+                  {achievementOverview.unlockedCount}/{achievementOverview.totalCount}
+                </span>
+              )}
             </button>
           )}
 
@@ -532,9 +796,7 @@ const MainWorkspaceShell: React.FC = () => {
                 {!isCollapsed && (
                   <div className="tag-group-items">
                     {list.map((tag) => {
-                      const count = activeTodos.filter(
-                        (t) => !t.isCompleted && t.tags.includes(tag.name)
-                      ).length;
+                      const count = tagPendingCountMap.get(tag.name) ?? 0;
                       const sec: SidebarSection = { kind: 'tag', name: tag.name };
                       return (
                         <button
@@ -585,6 +847,7 @@ const MainWorkspaceShell: React.FC = () => {
             type="button"
             className="sidebar-footer-btn"
             onClick={() => openSettingsTab(updateInfo?.hasUpdate ? 'about' : 'reminders')}
+            title={isMac ? '偏好设置 (⌘,)' : '偏好设置 (Ctrl+,)'}
           >
             <Settings size={14} /> 设置
             {updateInfo?.hasUpdate && (
@@ -594,6 +857,16 @@ const MainWorkspaceShell: React.FC = () => {
                 title={`发现新版本 v${updateInfo.latestVersion}`}
               />
             )}
+          </button>
+          <button
+            type="button"
+            className="sidebar-footer-btn"
+            style={{ flex: '0 0 auto', padding: '0 9px' }}
+            onClick={() => setTrashOpen(true)}
+            title={`回收站（${trashCount} 项）`}
+          >
+            <Trash2 size={14} />
+            {trashCount > 0 && <span className="nav-badge">{trashCount}</span>}
           </button>
           {settings.webDAVEnabled && (
             <button
@@ -610,78 +883,132 @@ const MainWorkspaceShell: React.FC = () => {
       </aside>
 
       {/* Main Content + Right Inspector */}
-      <main className="main-area">
-        {searchQuery.trim() ? (
-          <SearchResultsView />
-        ) : activeSection === 'home' ? (
-          <HomeDashboardView />
-        ) : activeSection === 'calendar' ? (
-          <CalendarView />
-        ) : activeSection === 'today' ? (
-          <TodayView />
-        ) : activeSection === 'weekly' ? (
-          <WeeklyView />
-        ) : activeSection === 'reminders' ? (
-          <RemindersHubView />
-        ) : activeSection === 'archive' ? (
-          <ArchiveView />
-        ) : activeSection === 'notes' ? (
-          <NotesView />
-        ) : (
-          <TagView tagName={activeSection.name} />
-        )}
-
-        {activeSection !== 'notes' && activeSection !== 'archive' && <TodoInspector />}
-      </main>
-
-      <SettingsModal />
-
-      {updateInfo?.hasUpdate &&
-        !updateBannerDismissed &&
-        settings.skippedUpdateVersion !== updateInfo.latestVersion && (
-          <div
-            className="toast-banner"
-            style={{
-              bottom: toastMessage ? 66 : 20,
-              borderColor: 'rgba(16, 185, 129, 0.45)',
-              gap: 10,
-              maxWidth: 460
-            }}
-          >
-            <ArrowUpCircle size={16} color="#10b981" style={{ flexShrink: 0 }} />
-            <span style={{ flex: 1 }}>
-              发现新版本 <strong>v{updateInfo.latestVersion}</strong>
-            </span>
+      <main className="main-area" style={{ flexDirection: 'column' }}>
+        {storageLoadError && (
+          <div className="storage-alert-banner">
+            <AlertTriangle size={16} color="#ef4444" style={{ flexShrink: 0 }} />
+            <div style={{ flex: 1, fontSize: 12.5 }}>
+              <strong>本地数据加载异常（已开启防覆盖只读保护）：</strong>
+              {storageLoadError}
+            </div>
             <button
               type="button"
-              className="btn btn-primary btn-sm"
-              style={{ height: 24, padding: '0 9px', fontSize: 11.5 }}
-              onClick={() => openSettingsTab('about')}
+              className="btn btn-sm"
+              onClick={() => void window.pulseNote.revealDataFolder()}
             >
-              查看更新
+              <FolderOpen size={12} /> 打开数据目录
             </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              style={{ height: 24, padding: '0 6px', fontSize: 11 }}
-              onClick={() => dismissUpdateBanner(true)}
-              title="忽略此版本提醒"
-            >
-              忽略
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-icon"
-              style={{ width: 22, height: 22 }}
-              onClick={() => dismissUpdateBanner(false)}
-              title="稍后提醒"
-            >
-              <X size={13} />
+            <button type="button" className="btn btn-danger btn-sm" onClick={dismissStorageLoadError}>
+              仍以空白继续
             </button>
           </div>
         )}
 
-      {toastMessage && <div className="toast-banner">{toastMessage}</div>}
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>
+          {searchQuery.trim() ? (
+            <SearchResultsView />
+          ) : activeSection === 'home' ? (
+            <HomeDashboardView />
+          ) : activeSection === 'calendar' ? (
+            <CalendarView />
+          ) : activeSection === 'today' ? (
+            <TodayView />
+          ) : activeSection === 'weekly' ? (
+            <WeeklyView />
+          ) : activeSection === 'reminders' ? (
+            <RemindersHubView />
+          ) : activeSection === 'archive' ? (
+            <ArchiveView />
+          ) : activeSection === 'notes' ? (
+            <NotesView />
+          ) : activeSection === 'achievements' ? (
+            <AchievementsView />
+          ) : (
+            <TagView tagName={activeSection.name} />
+          )}
+
+          {(searchQuery.trim().length > 0 ||
+            (activeSection !== 'notes' &&
+              activeSection !== 'archive' &&
+              activeSection !== 'achievements')) && <TodoInspector />}
+        </div>
+      </main>
+
+      <SettingsModal />
+      <TrashModal open={trashOpen} onClose={() => setTrashOpen(false)} />
+
+      {(() => {
+        const showUpdateBanner =
+          Boolean(updateInfo?.hasUpdate) &&
+          !updateBannerDismissed &&
+          settings.skippedUpdateVersion !== updateInfo?.latestVersion;
+        const achToastBottom = 20 + (toastMessage ? 52 : 0) + (showUpdateBanner ? 52 : 0);
+
+        return (
+          <>
+            {showUpdateBanner && updateInfo && (
+              <div
+                className="toast-banner"
+                style={{
+                  bottom: toastMessage ? 66 : 20,
+                  borderColor: 'rgba(16, 185, 129, 0.45)',
+                  gap: 10,
+                  maxWidth: 460
+                }}
+              >
+                <ArrowUpCircle size={16} color="#10b981" style={{ flexShrink: 0 }} />
+                <span style={{ flex: 1 }}>
+                  发现新版本 <strong>v{updateInfo.latestVersion}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  style={{ height: 24, padding: '0 9px', fontSize: 11.5 }}
+                  onClick={() => openSettingsTab('about')}
+                >
+                  查看更新
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ height: 24, padding: '0 6px', fontSize: 11 }}
+                  onClick={() => dismissUpdateBanner(true)}
+                  title="忽略此版本提醒"
+                >
+                  忽略
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-icon"
+                  style={{ width: 22, height: 22 }}
+                  onClick={() => dismissUpdateBanner(false)}
+                  title="稍后提醒"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            )}
+
+            <AchievementToast bottomOffset={achToastBottom} />
+
+            {toastMessage && (
+              <div className="toast-banner">
+                <span style={{ flex: 1 }}>{toastMessage}</span>
+                {toastAction && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    style={{ height: 24, padding: '0 9px', fontSize: 11.5 }}
+                    onClick={toastAction.onClick}
+                  >
+                    {toastAction.label}
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        );
+      })()}
     </div>
   );
 };

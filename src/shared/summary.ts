@@ -6,15 +6,20 @@ export function generateWeeklySummary(anchorDate: Date, todos: TodoItem[], notes
   const rangeText = weekRangeText(anchorDate);
   const weekTitle = weekDisplayTitle(anchorDate);
 
-  const activeTodos = todos.filter((t) => !t.isDeleted && weekKey(new Date(t.targetDate)) === wk);
+  const activeTodos = todos.filter((t) => !t.isDeleted);
+  const effectiveDoneDate = (t: TodoItem): Date =>
+    t.completedAt && !Number.isNaN(Date.parse(t.completedAt))
+      ? new Date(t.completedAt)
+      : new Date(t.targetDate);
+
   const completedWeekly = activeTodos
-    .filter((t) => t.scope === 'weekly' && t.isCompleted)
+    .filter((t) => t.scope === 'weekly' && t.isCompleted && weekKey(effectiveDoneDate(t)) === wk)
     .sort((a, b) => b.priority - a.priority);
   const completedDaily = activeTodos
-    .filter((t) => t.scope === 'daily' && t.isCompleted)
-    .sort((a, b) => a.targetDate.localeCompare(b.targetDate));
+    .filter((t) => t.scope === 'daily' && t.isCompleted && weekKey(effectiveDoneDate(t)) === wk)
+    .sort((a, b) => effectiveDoneDate(a).getTime() - effectiveDoneDate(b).getTime());
   const unfinished = activeTodos
-    .filter((t) => !t.isCompleted)
+    .filter((t) => !t.isCompleted && weekKey(new Date(t.targetDate)) === wk)
     .sort((a, b) => b.priority - a.priority);
 
   const weekDayKeys = new Set(daysOfWeek(anchorDate).map((d) => dayKey(d)));
@@ -48,7 +53,7 @@ export function generateWeeklySummary(anchorDate: Date, todos: TodoItem[], notes
     lines.push('## 二、每日完成事项', '');
     const grouped = new Map<string, TodoItem[]>();
     for (const item of completedDaily) {
-      const dk = dayKey(new Date(item.targetDate));
+      const dk = dayKey(effectiveDoneDate(item));
       const arr = grouped.get(dk) ?? [];
       arr.push(item);
       grouped.set(dk, arr);

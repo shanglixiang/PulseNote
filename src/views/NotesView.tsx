@@ -1,13 +1,20 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Pin, Plus, StickyNote, Trash2 } from 'lucide-react';
 import { useApp } from '../store/AppContext';
 import { TagPill } from '../components/Badges';
 import { MarkdownEditor } from '../components/MarkdownEditor';
 
 export const NotesView: React.FC = () => {
-  const { activeNotes, activeTags, addQuickNote, updateNote, deleteNote } = useApp();
+  const {
+    activeNotes,
+    activeTags,
+    selectedNoteId,
+    setSelectedNoteId,
+    addQuickNote,
+    updateNote,
+    deleteNote
+  } = useApp();
   const [tagFilter, setTagFilter] = useState<string | null>(null);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const quickNotes = useMemo(() => {
     const list = activeNotes.filter((n) => n.kind === 'quickNote');
@@ -18,11 +25,18 @@ export const NotesView: React.FC = () => {
     });
   }, [activeNotes, tagFilter]);
 
-  const currentNote = quickNotes.find((n) => n.id === selectedId) ?? quickNotes[0] ?? null;
+  useEffect(() => {
+    if (selectedNoteId && tagFilter && !quickNotes.some((n) => n.id === selectedNoteId)) {
+      const existsInAll = activeNotes.some((n) => n.kind === 'quickNote' && n.id === selectedNoteId);
+      if (existsInAll) setTagFilter(null);
+    }
+  }, [selectedNoteId, tagFilter, quickNotes, activeNotes]);
+
+  const currentNote = quickNotes.find((n) => n.id === selectedNoteId) ?? quickNotes[0] ?? null;
 
   const handleCreate = () => {
     const note = addQuickNote('新建标签便签', tagFilter ? [tagFilter] : []);
-    setSelectedId(note.id);
+    setSelectedNoteId(note.id);
   };
 
   return (
@@ -102,7 +116,7 @@ export const NotesView: React.FC = () => {
                     type="button"
                     className={`todo-row${active ? ' selected' : ''}`}
                     style={{ textAlign: 'left', flexDirection: 'column', gap: 4 }}
-                    onClick={() => setSelectedId(note.id)}
+                    onClick={() => setSelectedNoteId(note.id)}
                   >
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%' }}>
                       {note.isPinned && <Pin size={11} color="#f59e0b" />}

@@ -1,8 +1,63 @@
-import { TagItem, TodoItem, WorkNote, WorkspaceSnapshot } from './types';
+import { AchievementState, AchievementUnlockRecord, TagItem, TodoItem, WorkNote, WorkspaceSnapshot } from './types';
 
 function ts(iso: string): number {
   const n = Date.parse(iso);
   return Number.isNaN(n) ? 0 : n;
+}
+
+function mergeAchievementStates(
+  local?: AchievementState,
+  remote?: AchievementState
+): AchievementState | undefined {
+  if (!local && !remote) return undefined;
+  if (!local) return remote;
+  if (!remote) return local;
+
+  const unlocked: Record<string, AchievementUnlockRecord> = { ...local.unlocked };
+  for (const [id, rRec] of Object.entries(remote.unlocked)) {
+    const lRec = unlocked[id];
+    if (!lRec) {
+      unlocked[id] = rRec;
+    } else {
+      const lTs = ts(lRec.unlockedAt);
+      const rTs = ts(rRec.unlockedAt);
+      unlocked[id] = {
+        unlockedAt:
+          lTs > 0 && rTs > 0
+            ? lTs <= rTs
+              ? lRec.unlockedAt
+              : rRec.unlockedAt
+            : lRec.unlockedAt || rRec.unlockedAt,
+        seen: Boolean(lRec.seen || rRec.seen)
+      };
+    }
+  }
+
+  const localNewer = ts(local.updatedAt) >= ts(remote.updatedAt);
+  const preferredPinned = localNewer ? local.pinnedIds : remote.pinnedIds;
+  const pinnedIds = [...new Set(preferredPinned.filter((id) => Boolean(unlocked[id])))].slice(0, 3);
+
+  return {
+    initialized: Boolean(local.initialized || remote.initialized),
+    unlocked,
+    pinnedIds,
+    counters: {
+      smartSummariesGenerated: Math.max(
+        local.counters.smartSummariesGenerated,
+        remote.counters.smartSummariesGenerated
+      ),
+      typoraImportsCompleted: Math.max(
+        local.counters.typoraImportsCompleted,
+        remote.counters.typoraImportsCompleted
+      ),
+      carryOversCompleted: Math.max(
+        local.counters.carryOversCompleted,
+        remote.counters.carryOversCompleted
+      )
+    },
+    bestWorkdayStreak: Math.max(local.bestWorkdayStreak, remote.bestWorkdayStreak),
+    updatedAt: localNewer ? local.updatedAt : remote.updatedAt
+  };
 }
 
 /**
@@ -61,12 +116,15 @@ export function mergeSnapshots(local: WorkspaceSnapshot, remote: WorkspaceSnapsh
     }
   }
 
+  const mergedAchievements = mergeAchievementStates(local.achievements, remote.achievements);
+
   return {
     schemaVersion: Math.max(local.schemaVersion, remote.schemaVersion),
     todos: [...todoMap.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     notes: dedupedNotes.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
     tags: [...tagMap.values()].sort((a, b) => a.name.localeCompare(b.name)),
     customDayMarks: mergedDayMarks,
+    ...(mergedAchievements ? { achievements: mergedAchievements } : {}),
     updatedAt: ts(local.updatedAt) >= ts(remote.updatedAt) ? local.updatedAt : remote.updatedAt
   };
 }

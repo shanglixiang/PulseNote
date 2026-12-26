@@ -146,7 +146,14 @@ export type AccentTheme = 'indigo' | 'ocean' | 'emerald' | 'amber' | 'rose';
 export type CloudPreset = 'jianguoyun' | 'nextcloud' | 'custom';
 export type CalendarViewMode = 'month' | 'week' | 'day';
 export type WeeklyTabMode = 'todos' | 'summary' | 'split';
-export type SidebarModuleId = 'calendar' | 'today' | 'weekly' | 'reminders' | 'archive' | 'notes';
+export type SidebarModuleId =
+  | 'calendar'
+  | 'today'
+  | 'weekly'
+  | 'reminders'
+  | 'archive'
+  | 'notes'
+  | 'achievements';
 export type RowTintMode = 'tag' | 'priority' | 'none';
 
 export const ACCENT_THEMES: Array<{ id: AccentTheme; title: string; colorHex: string }> = [
@@ -207,6 +214,10 @@ export interface AppSettings {
   collapsedTagGroups: string[];
   todoRowTintMode: RowTintMode;
 
+  // Achievements & motivation settings
+  achievementToastsEnabled: boolean;
+  showHomeAchievementStrip: boolean;
+
   // Remote GitHub Releases update settings
   autoCheckUpdates: boolean;
   updateMirrorPrefix: string;
@@ -257,6 +268,9 @@ export function defaultSettings(): AppSettings {
     collapsedTagGroups: [],
     todoRowTintMode: 'tag',
 
+    achievementToastsEnabled: true,
+    showHomeAchievementStrip: true,
+
     autoCheckUpdates: true,
     updateMirrorPrefix: '',
     skippedUpdateVersion: ''
@@ -267,6 +281,84 @@ export interface CustomDayMark {
   kind: 'compOff' | 'leave' | 'holiday' | 'work';
   label?: string;
   updatedAt: string;
+  isDeleted?: boolean;
+}
+
+export interface AchievementUnlockRecord {
+  unlockedAt: string; // ISO-8601
+  seen: boolean;
+}
+
+export interface AchievementCounters {
+  smartSummariesGenerated: number;
+  typoraImportsCompleted: number;
+  carryOversCompleted: number;
+}
+
+export interface AchievementState {
+  initialized: boolean;
+  unlocked: Record<string, AchievementUnlockRecord>;
+  pinnedIds: string[];
+  counters: AchievementCounters;
+  bestWorkdayStreak: number;
+  updatedAt: string;
+}
+
+export function defaultAchievementState(initialized = false): AchievementState {
+  return {
+    initialized,
+    unlocked: {},
+    pinnedIds: [],
+    counters: {
+      smartSummariesGenerated: 0,
+      typoraImportsCompleted: 0,
+      carryOversCompleted: 0
+    },
+    bestWorkdayStreak: 0,
+    updatedAt: new Date().toISOString()
+  };
+}
+
+export function normalizeAchievementState(raw: unknown): AchievementState | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Record<string, unknown>;
+  const unlocked: Record<string, AchievementUnlockRecord> = {};
+  if (obj.unlocked && typeof obj.unlocked === 'object') {
+    for (const [id, rec] of Object.entries(obj.unlocked as Record<string, unknown>)) {
+      if (!id || !rec || typeof rec !== 'object') continue;
+      const r = rec as Record<string, unknown>;
+      unlocked[id] = {
+        unlockedAt: String(r.unlockedAt ?? new Date().toISOString()),
+        seen: Boolean(r.seen)
+      };
+    }
+  }
+
+  const rawCounters =
+    obj.counters && typeof obj.counters === 'object'
+      ? (obj.counters as Record<string, unknown>)
+      : {};
+  const safeCount = (v: unknown) => {
+    const n = Number(v ?? 0);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+
+  const pinnedIds = Array.isArray(obj.pinnedIds)
+    ? [...new Set(obj.pinnedIds.map(String).filter((id) => Boolean(unlocked[id])))].slice(0, 3)
+    : [];
+
+  return {
+    initialized: Boolean(obj.initialized),
+    unlocked,
+    pinnedIds,
+    counters: {
+      smartSummariesGenerated: safeCount(rawCounters.smartSummariesGenerated),
+      typoraImportsCompleted: safeCount(rawCounters.typoraImportsCompleted),
+      carryOversCompleted: safeCount(rawCounters.carryOversCompleted)
+    },
+    bestWorkdayStreak: safeCount(obj.bestWorkdayStreak),
+    updatedAt: String(obj.updatedAt ?? new Date().toISOString())
+  };
 }
 
 export interface WorkspaceSnapshot {
@@ -275,6 +367,7 @@ export interface WorkspaceSnapshot {
   notes: WorkNote[];
   tags: TagItem[];
   customDayMarks?: Record<string, CustomDayMark>;
+  achievements?: AchievementState;
   updatedAt: string;
 }
 
@@ -417,11 +510,14 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
         customDayMarks[k] = {
           kind,
           label: mv.label ? String(mv.label) : undefined,
-          updatedAt: String(mv.updatedAt ?? new Date().toISOString())
+          updatedAt: String(mv.updatedAt ?? new Date().toISOString()),
+          ...(mv.isDeleted ? { isDeleted: true } : {})
         };
       }
     }
   }
+
+  const achievements = normalizeAchievementState(obj.achievements);
 
   return {
     schemaVersion: Number(obj.schemaVersion ?? 1),
@@ -429,6 +525,7 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
     notes,
     tags: tags.length > 0 ? tags : DEFAULT_TAGS,
     customDayMarks,
+    ...(achievements ? { achievements } : {}),
     updatedAt: String(obj.updatedAt ?? new Date().toISOString())
   };
 }

@@ -17,11 +17,20 @@ export interface WorkspaceLoadResponse {
   activeDataPath: string;
   defaultDataPath: string;
   isFirstRun: boolean;
+  recoveredFromBackup?: string | null;
+  loadError?: string | null;
+}
+
+export interface FolderWorkspaceLoadResponse {
+  snapshot: WorkspaceSnapshot | null;
+  exists: boolean;
+  loadError?: string | null;
 }
 
 export interface PulseNoteAPI {
   platform: string;
   loadWorkspace(): Promise<WorkspaceLoadResponse>;
+  loadWorkspaceAtFolder(customFolder?: string): Promise<FolderWorkspaceLoadResponse>;
   saveWorkspace(snapshot: WorkspaceSnapshot): Promise<{ ok: boolean; error?: string }>;
   saveSettings(settings: AppSettings): Promise<{ ok: boolean; activeDataPath: string; error?: string }>;
   revealDataFolder(): Promise<void>;
@@ -53,6 +62,7 @@ export interface PulseNoteAPI {
   getPendingAlert(id: string): Promise<ReminderAlertPayload | null>;
   sendAlertAction(action: AlertAction): Promise<void>;
   onAlertAction(cb: (action: AlertAction) => void): () => void;
+  onReminderTick(cb: () => void): () => void;
 
   updateTrayBadge(payload: { count: number; showCount: boolean }): Promise<void>;
   broadcastState(payload: { snapshot: WorkspaceSnapshot; settings: AppSettings }): Promise<void>;

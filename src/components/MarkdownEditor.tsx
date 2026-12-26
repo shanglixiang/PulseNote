@@ -11,7 +11,7 @@ interface MarkdownEditorProps {
 
 function renderInlineMarkdown(text: string): React.ReactNode[] {
   const parts: React.ReactNode[] = [];
-  const regex = /(\*\*[^*]+\*\*|`[^`]+`|\*[^*]+\*)/g;
+  const regex = /(\[[^\]]+\]\((https?:\/\/[^\s)]+)\)|\*\*[^*]+\*\*|~~[^~]+~~|`[^`]+`|\*[^*]+\*)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -21,8 +21,26 @@ function renderInlineMarkdown(text: string): React.ReactNode[] {
       parts.push(text.slice(lastIndex, match.index));
     }
     const token = match[0];
-    if (token.startsWith('**') && token.endsWith('**')) {
+    if (token.startsWith('[') && match[2]) {
+      const label = token.slice(1, token.indexOf(']('));
+      const href = match[2];
+      parts.push(
+        <a
+          key={key++}
+          href={href}
+          className="md-link"
+          onClick={(e) => {
+            e.preventDefault();
+            void window.pulseNote?.openExternal(href);
+          }}
+        >
+          {label}
+        </a>
+      );
+    } else if (token.startsWith('**') && token.endsWith('**')) {
       parts.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith('~~') && token.endsWith('~~')) {
+      parts.push(<del key={key++}>{token.slice(2, -2)}</del>);
     } else if (token.startsWith('`') && token.endsWith('`')) {
       parts.push(<code key={key++}>{token.slice(1, -1)}</code>);
     } else if (token.startsWith('*') && token.endsWith('*')) {
@@ -40,22 +58,89 @@ export const MarkdownPreview: React.FC<{ content: string; full?: boolean }> = ({
 }) => {
   const blocks = useMemo(() => {
     const lines = content.split(/\r?\n/);
-    return lines.map((raw, idx) => {
+    const out: React.ReactNode[] = [];
+    let i = 0;
+
+    while (i < lines.length) {
+      const raw = lines[i];
       const line = raw.trimEnd();
-      if (!line.trim()) return <div key={idx} style={{ height: 8 }} />;
-      if (line.startsWith('### ')) return <h3 key={idx}>{renderInlineMarkdown(line.slice(4))}</h3>;
-      if (line.startsWith('## ')) return <h2 key={idx}>{renderInlineMarkdown(line.slice(3))}</h2>;
-      if (line.startsWith('# ')) return <h1 key={idx}>{renderInlineMarkdown(line.slice(2))}</h1>;
-      if (line.startsWith('> ')) {
-        return <blockquote key={idx}>{renderInlineMarkdown(line.slice(2))}</blockquote>;
+      const trimmed = line.trim();
+
+      // Fenced code blocks (``` or ~~~)
+      const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+      if (fenceMatch) {
+        const fenceChar = fenceMatch[1][0];
+        const fenceLen = fenceMatch[1].length;
+        const lang = fenceMatch[2].trim();
+        const codeLines: string[] = [];
+        const startIdx = i;
+        i += 1;
+        while (i < lines.length) {
+          const t = lines[i].trim();
+          if (
+            t.startsWith(fenceChar.repeat(fenceLen)) &&
+            t.replace(new RegExp(`^${fenceChar}+`), '').trim() === ''
+          ) {
+            i += 1;
+            break;
+          }
+          codeLines.push(lines[i]);
+          i += 1;
+        }
+        out.push(
+          <pre key={`code-${startIdx}`} className="md-code-block">
+            {lang && <div className="md-code-lang">{lang}</div>}
+            <code>{codeLines.join('\n')}</code>
+          </pre>
+        );
+        continue;
       }
+
+      if (!trimmed) {
+        out.push(<div key={i} style={{ height: 8 }} />);
+        i += 1;
+        continue;
+      }
+
+      if (/^([-*_])\1{2,}$/.test(trimmed)) {
+        out.push(<hr key={i} className="md-hr" />);
+        i += 1;
+        continue;
+      }
+
+      if (line.startsWith('#### ')) {
+        out.push(<h4 key={i}>{renderInlineMarkdown(line.slice(5))}</h4>);
+        i += 1;
+        continue;
+      }
+      if (line.startsWith('### ')) {
+        out.push(<h3 key={i}>{renderInlineMarkdown(line.slice(4))}</h3>);
+        i += 1;
+        continue;
+      }
+      if (line.startsWith('## ')) {
+        out.push(<h2 key={i}>{renderInlineMarkdown(line.slice(3))}</h2>);
+        i += 1;
+        continue;
+      }
+      if (line.startsWith('# ')) {
+        out.push(<h1 key={i}>{renderInlineMarkdown(line.slice(2))}</h1>);
+        i += 1;
+        continue;
+      }
+      if (line.startsWith('> ')) {
+        out.push(<blockquote key={i}>{renderInlineMarkdown(line.slice(2))}</blockquote>);
+        i += 1;
+        continue;
+      }
+
       const checkMatch = /^(\s*)[-*+]\s+\[([ xX])\]\s+(.*)$/.exec(line);
       if (checkMatch) {
         const done = checkMatch[2].trim().length > 0;
         const indent = Math.min(24, checkMatch[1].length * 8);
-        return (
+        out.push(
           <div
-            key={idx}
+            key={i}
             style={{
               display: 'flex',
               alignItems: 'flex-start',
@@ -87,23 +172,47 @@ export const MarkdownPreview: React.FC<{ content: string; full?: boolean }> = ({
             <span>{renderInlineMarkdown(checkMatch[3])}</span>
           </div>
         );
+        i += 1;
+        continue;
       }
+
+      const orderedMatch = /^(\s*)(\d+)\.\s+(.*)$/.exec(line);
+      if (orderedMatch) {
+        const indent = Math.min(24, orderedMatch[1].length * 8);
+        out.push(
+          <div key={i} style={{ display: 'flex', gap: 7, marginLeft: indent, marginBottom: 3 }}>
+            <span style={{ color: 'var(--accent)', fontWeight: 600, minWidth: 16 }}>
+              {orderedMatch[2]}.
+            </span>
+            <span>{renderInlineMarkdown(orderedMatch[3])}</span>
+          </div>
+        );
+        i += 1;
+        continue;
+      }
+
       const bulletMatch = /^(\s*)[-*+]\s+(.*)$/.exec(line);
       if (bulletMatch) {
         const indent = Math.min(24, bulletMatch[1].length * 8);
-        return (
-          <div key={idx} style={{ display: 'flex', gap: 7, marginLeft: indent, marginBottom: 3 }}>
+        out.push(
+          <div key={i} style={{ display: 'flex', gap: 7, marginLeft: indent, marginBottom: 3 }}>
             <span style={{ color: 'var(--accent)' }}>•</span>
             <span>{renderInlineMarkdown(bulletMatch[2])}</span>
           </div>
         );
+        i += 1;
+        continue;
       }
-      return (
-        <p key={idx} style={{ margin: '3px 0' }}>
+
+      out.push(
+        <p key={i} style={{ margin: '3px 0' }}>
           {renderInlineMarkdown(line)}
         </p>
       );
-    });
+      i += 1;
+    }
+
+    return out;
   }, [content]);
 
   return (
@@ -149,6 +258,56 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       setTimeout(() => setCopied(false), 1600);
     } catch {
       // ignore clipboard errors
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    const el = e.currentTarget;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      const next = value.slice(0, start) + '  ' + value.slice(end);
+      onChange(next);
+      requestAnimationFrame(() => {
+        el.setSelectionRange(start + 2, start + 2);
+      });
+      return;
+    }
+
+    if (e.key === 'Enter' && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.nativeEvent.isComposing) {
+      const start = el.selectionStart;
+      const end = el.selectionEnd;
+      if (start !== end) return;
+      const lineStart = value.lastIndexOf('\n', start - 1) + 1;
+      const currentLine = value.slice(lineStart, start);
+
+      const taskMatch = /^(\s*[-*+]\s+\[[ xX]\]\s+)(.*)$/.exec(currentLine);
+      const bulletMatch = !taskMatch ? /^(\s*[-*+]\s+)(.*)$/.exec(currentLine) : null;
+      const orderedMatch =
+        !taskMatch && !bulletMatch ? /^(\s*)(\d+)\.\s+(.*)$/.exec(currentLine) : null;
+
+      if (taskMatch || bulletMatch || orderedMatch) {
+        e.preventDefault();
+        const body = taskMatch ? taskMatch[2] : bulletMatch ? bulletMatch[2] : orderedMatch![3];
+        if (!body.trim()) {
+          const next = value.slice(0, lineStart) + value.slice(end);
+          onChange(next);
+          requestAnimationFrame(() => el.setSelectionRange(lineStart, lineStart));
+          return;
+        }
+        const continuation = taskMatch
+          ? `\n${taskMatch[1].replace(/\[[xX]\]/, '[ ]')}`
+          : bulletMatch
+          ? `\n${bulletMatch[1]}`
+          : `\n${orderedMatch![1]}${Number(orderedMatch![2]) + 1}. `;
+        const next = value.slice(0, start) + continuation + value.slice(end);
+        onChange(next);
+        requestAnimationFrame(() => {
+          const pos = start + continuation.length;
+          el.setSelectionRange(pos, pos);
+        });
+      }
     }
   };
 
@@ -231,6 +390,7 @@ export const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
             className="md-textarea"
             value={value}
             onChange={(e) => onChange(e.target.value)}
+            onKeyDown={handleKeyDown}
             placeholder={placeholder}
           />
         )}

@@ -1,57 +1,98 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, ExternalLink, Plus, Power, RefreshCw } from 'lucide-react';
-import { PRIORITY_META, PriorityLevel, TaskScope } from '../shared/types';
-import { dayKey, isBeforeToday } from '../shared/dateHelpers';
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { Check, ExternalLink, Plus, Power, RefreshCw, RotateCcw } from 'lucide-react';
+import { PRIORITY_META, PriorityLevel } from '../shared/types';
+import { dayKey, weekKey } from '../shared/dateHelpers';
+import { parseQuickInput } from '../shared/typoraParser';
+import {
+  filterTrayPendingTodos,
+  resolveTrayQuickAddDefaults,
+  TrayPriorityFilter,
+  TrayScopeFilter
+} from '../shared/trayFilter';
 import { hexToRgba, resolveTodoTintColor } from '../shared/tint';
 import { useApp } from '../store/AppContext';
+import { DeadlineBadge } from '../components/Badges';
 
 export const TrayPopoverApp: React.FC = () => {
   const {
+    clockNow,
     activeTodos,
     activeTags,
     yesterdayUnfinishedTodos,
+    sortTodosForDashboard,
     addTodo,
     toggleTodoCompletion,
     carryOverYesterdayTodos,
     triggerWebDAVSync,
+    isSyncing,
+    toastMessage,
+    quitAppSafely,
     settings
   } = useApp();
 
   useEffect(() => {
     document.documentElement.classList.add('transparent-mode');
     document.body.classList.add('transparent-mode');
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        void getCurrentWindow().hide().catch(() => {});
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
     return () => {
+      window.removeEventListener('keydown', onKeyDown);
       document.documentElement.classList.remove('transparent-mode');
       document.body.classList.remove('transparent-mode');
     };
   }, []);
 
   const [title, setTitle] = useState('');
-  const [scope, setScope] = useState<TaskScope>('daily');
-  const [priority, setPriority] = useState<PriorityLevel>(1);
+  const [scopeFilter, setScopeFilter] = useState<TrayScopeFilter>('all');
+  const [priorityFilter, setPriorityFilter] = useState<TrayPriorityFilter>('all');
 
-  const todayStr = dayKey(new Date());
-  const pendingList = useMemo(
-    () =>
-      activeTodos
-        .filter(
-          (t) =>
-            !t.isCompleted &&
-            (t.scope === 'daily'
-              ? dayKey(new Date(t.targetDate)) === todayStr || isBeforeToday(new Date(t.targetDate))
-              : PRIORITY_META[t.priority].isImportant)
-        )
-        .sort((a, b) => b.priority - a.priority)
-        .slice(0, 12),
-    [activeTodos, todayStr]
-  );
+  const todayStr = dayKey(clockNow);
+  const currentWk = weekKey(clockNow);
+  const isFiltered = scopeFilter !== 'all' || priorityFilter !== 'all';
+
+  const allPendingList = useMemo(() => {
+    return sortTodosForDashboard(filterTrayPendingTodos(activeTodos, 'all', 'all', clockNow), clockNow);
+  }, [activeTodos, todayStr, currentWk, clockNow, sortTodosForDashboard]);
+
+  const pendingList = useMemo(() => {
+    return sortTodosForDashboard(
+      filterTrayPendingTodos(activeTodos, scopeFilter, priorityFilter, clockNow),
+      clockNow
+    );
+  }, [activeTodos, todayStr, currentWk, clockNow, scopeFilter, priorityFilter, sortTodosForDashboard]);
 
   const handleQuickAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
-    addTodo({ title: title.trim(), scope, targetDate: new Date(), priority });
+    const { scope, priority } = resolveTrayQuickAddDefaults(scopeFilter, priorityFilter);
+    const parsed = parseQuickInput(title, priority);
+    if (!parsed.title) return;
+    addTodo({
+      title: parsed.title,
+      scope,
+      targetDate: new Date(),
+      priority: parsed.priority,
+      tags: parsed.tags
+    });
     setTitle('');
   };
+
+  const resetFilters = () => {
+    setScopeFilter('all');
+    setPriorityFilter('all');
+  };
+
+  const inputPlaceholder =
+    scopeFilter === 'daily'
+      ? '快速记今日待办（支持 #标签 !紧急）...'
+      : scopeFilter === 'weekly'
+        ? '快速记本周重点（支持 #标签 !紧急）...'
+        : '快速记待办（支持 #标签 !紧急）...';
 
   return (
     <div className="tray-popover-wrap">
@@ -64,7 +105,9 @@ export const TrayPopoverApp: React.FC = () => {
             <div>
               <div style={{ fontWeight: 700, fontSize: 13.5, lineHeight: 1.2 }}>轻笺速记</div>
               <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 1 }}>
-                待处理 {pendingList.length} 项
+                {isFiltered
+                  ? `筛选 ${pendingList.length} / ${allPendingList.length} 项`
+                  : `待处理 ${allPendingList.length} 项`}
               </div>
             </div>
           </div>
@@ -77,7 +120,7 @@ export const TrayPopoverApp: React.FC = () => {
           </button>
         </div>
 
-      {/* Quick input */}
+      {/* Quick input & linked filter */}
       <form
         onSubmit={handleQuickAdd}
         style={{
@@ -93,39 +136,58 @@ export const TrayPopoverApp: React.FC = () => {
             className="input"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
-            placeholder="快速记一条今日/本周待办..."
+            placeholder={inputPlaceholder}
             style={{ fontSize: 12.5 }}
           />
           <button type="submit" className="btn btn-primary btn-icon" disabled={!title.trim()}>
             <Plus size={15} />
           </button>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <select
-            className="chip-select"
-            value={scope}
-            onChange={(e) => setScope(e.target.value as TaskScope)}
+            className={`chip-select${scopeFilter !== 'all' ? ' active' : ''}`}
+            value={scopeFilter}
+            aria-label="按分类筛选"
+            onChange={(e) => setScopeFilter(e.target.value as TrayScopeFilter)}
           >
+            <option value="all">全部待办</option>
             <option value="daily">今日待办</option>
             <option value="weekly">本周重点</option>
           </select>
           <select
-            className="chip-select"
-            value={priority}
-            onChange={(e) => setPriority(Number(e.target.value) as PriorityLevel)}
+            className={`chip-select${priorityFilter !== 'all' ? ' active' : ''}`}
+            value={priorityFilter === 'all' ? 'all' : String(priorityFilter)}
+            aria-label="按优先级筛选"
+            onChange={(e) =>
+              setPriorityFilter(
+                e.target.value === 'all' ? 'all' : (Number(e.target.value) as PriorityLevel)
+              )
+            }
           >
+            <option value="all">全部优先级</option>
             {([0, 1, 2, 3] as PriorityLevel[]).map((p) => (
               <option key={p} value={p}>
                 {PRIORITY_META[p].title}
               </option>
             ))}
           </select>
+          {isFiltered && (
+            <button
+              type="button"
+              className="chip-btn"
+              onClick={resetFilters}
+              title="重置筛选条件"
+              style={{ marginLeft: 'auto', padding: '0 7px' }}
+            >
+              <RotateCcw size={11} /> 重置
+            </button>
+          )}
         </div>
       </form>
 
       {/* Pending checklist */}
       <div style={{ flex: 1, overflowY: 'auto', padding: 10, display: 'flex', flexDirection: 'column', gap: 6 }}>
-        {yesterdayUnfinishedTodos.length > 0 && (
+        {yesterdayUnfinishedTodos.length > 0 && scopeFilter !== 'weekly' && (
           <div className="callout-banner" style={{ marginBottom: 4, padding: '7px 10px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span style={{ fontSize: 11.5, color: '#f59e0b', fontWeight: 600 }}>
@@ -145,7 +207,12 @@ export const TrayPopoverApp: React.FC = () => {
 
         {pendingList.length === 0 ? (
           <div className="empty-state" style={{ padding: 28 }}>
-            今日待办已全部清空 🎉
+            <div>{isFiltered ? '当前筛选条件下暂无待办' : '待办已全部清空 🎉'}</div>
+            {isFiltered && allPendingList.length > 0 && (
+              <button type="button" className="chip-btn" onClick={resetFilters}>
+                查看全部待办（{allPendingList.length}）
+              </button>
+            )}
           </div>
         ) : (
           pendingList.map((item) => {
@@ -180,7 +247,11 @@ export const TrayPopoverApp: React.FC = () => {
                 >
                   <span
                     className={`todo-check-circle${item.isCompleted ? ' checked' : ''}`}
-                    style={{ '--check-color': PRIORITY_META[item.priority].colorHex } as React.CSSProperties}
+                    style={
+                      {
+                        '--check-color': tintHex || PRIORITY_META[item.priority].colorHex
+                      } as React.CSSProperties
+                    }
                   >
                     {item.isCompleted && <Check size={10} strokeWidth={3} />}
                   </span>
@@ -189,6 +260,23 @@ export const TrayPopoverApp: React.FC = () => {
                   <div className="todo-title" style={{ fontSize: 12.5 }}>
                     {item.title}
                   </div>
+                  {(item.dueDate || item.scope === 'weekly') && (
+                    <div className="todo-meta" style={{ marginTop: 3 }}>
+                      {item.scope === 'weekly' && (
+                        <span
+                          className="badge"
+                          style={{
+                            background: 'var(--bg-pill)',
+                            color: 'var(--text-secondary)',
+                            fontSize: 10
+                          }}
+                        >
+                          周重点
+                        </span>
+                      )}
+                      <DeadlineBadge item={item} reference={clockNow} />
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -196,15 +284,18 @@ export const TrayPopoverApp: React.FC = () => {
         )}
       </div>
 
+      {toastMessage && <div className="tray-toast">{toastMessage}</div>}
+
       {/* Footer */}
       <div className="tray-footer">
         {settings.webDAVEnabled ? (
           <button
             type="button"
             className="btn btn-ghost btn-sm"
+            disabled={isSyncing}
             onClick={() => void triggerWebDAVSync(false)}
           >
-            <RefreshCw size={12} /> 同步云端
+            <RefreshCw size={12} /> {isSyncing ? '同步中...' : '同步云端'}
           </button>
         ) : (
           <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>轻笺后台运行中</span>
@@ -213,7 +304,7 @@ export const TrayPopoverApp: React.FC = () => {
           type="button"
           className="btn btn-ghost btn-sm"
           style={{ color: '#ef4444' }}
-          onClick={() => void window.pulseNote.quitApp()}
+          onClick={() => void quitAppSafely()}
         >
           <Power size={12} /> 退出
         </button>
