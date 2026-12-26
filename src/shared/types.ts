@@ -206,6 +206,14 @@ export type AIProviderPreset =
 export type AIReportStyle = 'polish' | 'boss' | 'star' | 'okr';
 export type ReportTemplateId = 'standard' | 'concise' | 'star' | 'byTag' | 'yearEnd' | 'custom';
 
+export interface GitRepoConfig {
+  id: string;
+  name: string;
+  path: string;
+  enabled: boolean;
+  defaultTag?: string;
+}
+
 export const AI_PROVIDER_PRESETS: Array<{
   id: AIProviderPreset;
   title: string;
@@ -384,6 +392,12 @@ export interface AppSettings {
   pomodoroLongBreakMinutes: number;
   pomodoroLongBreakInterval: number;
   pomodoroAutoStartBreak: boolean;
+
+  // Local Git work trace collector
+  gitTraceRepos: GitRepoConfig[];
+  gitTraceAuthorFilter: string;
+  gitTraceOnlyMine: boolean;
+  gitTraceIncludeMerges: boolean;
 }
 
 export function defaultSettings(): AppSettings {
@@ -455,7 +469,12 @@ export function defaultSettings(): AppSettings {
     pomodoroShortBreakMinutes: 5,
     pomodoroLongBreakMinutes: 15,
     pomodoroLongBreakInterval: 4,
-    pomodoroAutoStartBreak: false
+    pomodoroAutoStartBreak: false,
+
+    gitTraceRepos: [],
+    gitTraceAuthorFilter: '',
+    gitTraceOnlyMine: true,
+    gitTraceIncludeMerges: false
   };
 }
 
@@ -860,5 +879,27 @@ export function normalizeSettings(raw: unknown): AppSettings {
   merged.pomodoroLongBreakMinutes = clampInt(merged.pomodoroLongBreakMinutes, 15, 5, 60);
   merged.pomodoroLongBreakInterval = clampInt(merged.pomodoroLongBreakInterval, 4, 2, 8);
   merged.pomodoroAutoStartBreak = Boolean(merged.pomodoroAutoStartBreak);
+
+  const rawRepos = Array.isArray(merged.gitTraceRepos) ? merged.gitTraceRepos : [];
+  merged.gitTraceRepos = rawRepos
+    .filter((r): r is GitRepoConfig => Boolean(r && typeof r === 'object'))
+    .map((r) => {
+      const repoPath = String(r.path ?? '').trim();
+      const repoName = String(r.name ?? '').trim();
+      const defaultTag = typeof r.defaultTag === 'string' ? r.defaultTag.trim() : '';
+      return {
+        id: String(r.id ?? '').trim() || crypto.randomUUID(),
+        name: repoName || repoPath.split(/[\\/]/).filter(Boolean).pop() || repoPath,
+        path: repoPath,
+        enabled: r.enabled !== false,
+        ...(defaultTag ? { defaultTag } : {})
+      };
+    })
+    .filter((r) => r.path.length > 0);
+  merged.gitTraceAuthorFilter =
+    typeof merged.gitTraceAuthorFilter === 'string' ? merged.gitTraceAuthorFilter.trim() : '';
+  merged.gitTraceOnlyMine =
+    typeof merged.gitTraceOnlyMine === 'boolean' ? merged.gitTraceOnlyMine : true;
+  merged.gitTraceIncludeMerges = Boolean(merged.gitTraceIncludeMerges);
   return merged;
 }

@@ -8,8 +8,11 @@ import {
   Download,
   ExternalLink,
   FileCode2,
+  FolderGit2,
   FolderInput,
   FolderOpen,
+  FolderSearch,
+  GitCommitHorizontal,
   Keyboard,
   LayoutGrid,
   Palette,
@@ -45,6 +48,7 @@ import {
   CUSTOM_TEMPLATE_PLACEHOLDERS,
   DEFAULT_CUSTOM_REPORT_TEMPLATE
 } from '../shared/reportEngine';
+import { mergeDiscoveredRepos } from '../shared/gitTrace';
 import {
   EDITABLE_SETTINGS_KEYS,
   SYNC_SETTINGS_KEYS,
@@ -148,6 +152,7 @@ export const SettingsModal: React.FC = () => {
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [testingAI, setTestingAI] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [discoveringRepos, setDiscoveringRepos] = useState(false);
   const [newGroupInput, setNewGroupInput] = useState('');
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [editingGroupName, setEditingGroupName] = useState('');
@@ -451,6 +456,32 @@ export const SettingsModal: React.FC = () => {
     }
   };
 
+  const handleDiscoverGitRepos = async () => {
+    setDiscoveringRepos(true);
+    try {
+      const picked = await window.pulseNote.pickFolder(
+        '选择本地 Git 仓库或代码工作区父目录（自动发现 2 级子目录内的 Git 仓库）'
+      );
+      if (!picked) return;
+      const discovered = await window.pulseNote.detectGitRepos(picked);
+      if (discovered.length === 0) {
+        showToast('所选目录及子目录中未检测到 Git 仓库（缺少 .git 目录）');
+        return;
+      }
+      const { nextRepos, addedCount } = mergeDiscoveredRepos(draft.gitTraceRepos, discovered);
+      if (addedCount === 0) {
+        showToast(`检测到的 ${discovered.length} 个仓库均已在列表中`);
+        return;
+      }
+      patchDraft({ gitTraceRepos: nextRepos });
+      showToast(`已发现并添加 ${addedCount} 个 Git 仓库，请点击右下角「保存设置」生效`);
+    } catch (err) {
+      showToast(`扫描本地 Git 仓库失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setDiscoveringRepos(false);
+    }
+  };
+
   const handleAddDraftGroup = (e: React.FormEvent) => {
     e.preventDefault();
     const clean = newGroupInput.trim();
@@ -532,7 +563,7 @@ export const SettingsModal: React.FC = () => {
                 ['views', '视图与标签组', LayoutGrid],
                 ['ai', 'AI 与报告模板', Sparkles],
                 ['sync', '存储与坚果云同步', Cloud],
-                ['typora', 'Typora 迁移', FileCode2],
+                ['typora', '导入与 Git 采集', FileCode2],
                 ['appearance', '外观与通用', Palette],
                 ['about', '关于与更新', ArrowUpCircle]
               ] as const
@@ -1501,9 +1532,194 @@ export const SettingsModal: React.FC = () => {
               </>
             )}
 
-            {/* TYPORA TAB */}
+            {/* TYPORA & GIT TRACE TAB */}
             {tab === 'typora' && (
               <>
+                <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: 10,
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <div>
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <GitCommitHorizontal size={15} color="#8b5cf6" />
+                        本地 Git 工作痕迹采集
+                      </strong>
+                      <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2 }}>
+                        纯离线读取本地仓库 <code>git log</code>（无需 Token，不上传代码），在日报、周报和月/年终总结中一键汇总真实开发产出。
+                      </div>
+                    </div>
+                    <div style={{ display: 'flex', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={discoveringRepos}
+                        onClick={() => void handleDiscoverGitRepos()}
+                      >
+                        <FolderSearch size={13} />
+                        {discoveringRepos ? '扫描中...' : '添加仓库 / 扫描工作目录'}
+                      </button>
+                      {draft.gitTraceRepos.length > 0 && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ color: '#ef4444' }}
+                          onClick={() => patchDraft({ gitTraceRepos: [] })}
+                        >
+                          清空列表
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {draft.gitTraceRepos.length === 0 ? (
+                    <div className="git-settings-empty">
+                      <FolderGit2 size={18} color="var(--text-muted)" />
+                      <span>
+                        尚未添加仓库。可直接选择单个项目，或选择存放多个项目的父文件夹（如{' '}
+                        <code>~/github</code>）批量发现。
+                      </span>
+                    </div>
+                  ) : (
+                    <div className="git-settings-repo-list">
+                      {draft.gitTraceRepos.map((repo) => (
+                        <div
+                          key={repo.id}
+                          className={`git-settings-repo-row${repo.enabled ? '' : ' disabled'}`}
+                        >
+                          <button
+                            type="button"
+                            className={`switch${repo.enabled ? ' on' : ''}`}
+                            style={{ transform: 'scale(0.84)', flexShrink: 0 }}
+                            title={repo.enabled ? '停用该仓库' : '启用该仓库'}
+                            onClick={() =>
+                              patchDraft({
+                                gitTraceRepos: draft.gitTraceRepos.map((item) =>
+                                  item.id === repo.id
+                                    ? { ...item, enabled: !item.enabled }
+                                    : item
+                                )
+                              })
+                            }
+                          >
+                            <span className="switch-knob" />
+                          </button>
+
+                          <div style={{ flex: 1, minWidth: 0 }}>
+                            <div style={{ fontSize: 13, fontWeight: 600 }}>{repo.name}</div>
+                            <div
+                              style={{
+                                fontSize: 11,
+                                color: 'var(--text-muted)',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap'
+                              }}
+                              title={repo.path}
+                            >
+                              {repo.path}
+                            </div>
+                          </div>
+
+                          <input
+                            className="input"
+                            style={{ width: 118, padding: '5px 8px', fontSize: 12 }}
+                            value={repo.defaultTag ?? ''}
+                            placeholder="默认标签"
+                            title="导入为已完成待办时自动附加的标签"
+                            onChange={(e) =>
+                              patchDraft({
+                                gitTraceRepos: draft.gitTraceRepos.map((item) =>
+                                  item.id === repo.id
+                                    ? { ...item, defaultTag: e.target.value }
+                                    : item
+                                )
+                              })
+                            }
+                          />
+
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon"
+                            style={{ color: '#ef4444' }}
+                            title="移除该仓库"
+                            onClick={() =>
+                              patchDraft({
+                                gitTraceRepos: draft.gitTraceRepos.filter(
+                                  (item) => item.id !== repo.id
+                                )
+                              })
+                            }
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 10,
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--border)'
+                    }}
+                  >
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontSize: 13 }}>默认仅采集我的提交</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          自动匹配各仓库的 <code>git config user.name / user.email</code>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`switch${draft.gitTraceOnlyMine ? ' on' : ''}`}
+                        onClick={() =>
+                          patchDraft({ gitTraceOnlyMine: !draft.gitTraceOnlyMine })
+                        }
+                      >
+                        <span className="switch-knob" />
+                      </button>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">自定义作者过滤关键词（可选）</span>
+                      <input
+                        className="input"
+                        value={draft.gitTraceAuthorFilter}
+                        onChange={(e) => patchDraft({ gitTraceAuthorFilter: e.target.value })}
+                        placeholder="留空自动读取本地 git config；如需多账号匹配可用逗号分隔，如 zhangsan, corp@example.com"
+                      />
+                    </div>
+
+                    <div className="switch-row">
+                      <div>
+                        <div style={{ fontSize: 13 }}>默认包含 Merge 合并提交</div>
+                        <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                          关闭时自动传递 <code>--no-merges</code>，保持工作记录更简洁
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`switch${draft.gitTraceIncludeMerges ? ' on' : ''}`}
+                        onClick={() =>
+                          patchDraft({ gitTraceIncludeMerges: !draft.gitTraceIncludeMerges })
+                        }
+                      >
+                        <span className="switch-knob" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                   <strong>从 Typora 导入历史周待办与周总结</strong>
                   <div style={{ fontSize: 12.5, color: 'var(--text-secondary)' }}>

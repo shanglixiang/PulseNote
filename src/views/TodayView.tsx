@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, FileText, Sparkles, Sun, Timer } from 'lucide-react';
+import { ChevronLeft, ChevronRight, FileText, GitCommitHorizontal, Sparkles, Sun, Timer } from 'lucide-react';
 import { addingDays, chineseFullDate, dayKey, isSameDay, startOfDay } from '../shared/dateHelpers';
 import { formatFocusMinutes } from '../shared/focusEngine';
 import { generateDailyWorkSummary } from '../shared/summary';
@@ -8,6 +8,7 @@ import { ProgressRing } from '../components/Badges';
 import { QuickAddBar } from '../components/QuickAddBar';
 import { TodoRow } from '../components/TodoRow';
 import { MarkdownEditor } from '../components/MarkdownEditor';
+import { GitTraceModal } from '../components/GitTraceModal';
 
 export const TodayView: React.FC = () => {
   const {
@@ -27,6 +28,7 @@ export const TodayView: React.FC = () => {
   } = useApp();
 
   const [showCompleted, setShowCompleted] = useState(true);
+  const [gitModalOpen, setGitModalOpen] = useState(false);
   const today = startOfDay(clockNow);
   const isViewingToday = isSameDay(selectedDay, today);
   const dk = dayKey(selectedDay);
@@ -190,14 +192,24 @@ export const TodayView: React.FC = () => {
           </section>
 
           <section className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div className="section-header-row" style={{ marginBottom: 0 }}>
+            <div className="section-header-row" style={{ marginBottom: 0, flexWrap: 'wrap', gap: 6 }}>
               <h2 className="section-title">
                 <FileText size={16} color="var(--accent)" />
                 每日完成工作与记录
               </h2>
-              <button type="button" className="btn btn-sm" onClick={handleAppendCompleted}>
-                <Sparkles size={13} /> 一键汇总已完成
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setGitModalOpen(true)}
+                  title="扫描本地 Git 仓库当日提交，一键追加到每日工作记录或导入为已完成待办"
+                >
+                  <GitCommitHorizontal size={13} color="#8b5cf6" /> Git 采集
+                </button>
+                <button type="button" className="btn btn-sm" onClick={handleAppendCompleted}>
+                  <Sparkles size={13} /> 一键汇总已完成
+                </button>
+              </div>
             </div>
             <MarkdownEditor
               value={logContent}
@@ -209,6 +221,19 @@ export const TodayView: React.FC = () => {
           </section>
         </div>
       </div>
+
+      <GitTraceModal
+        open={gitModalOpen}
+        onClose={() => setGitModalOpen(false)}
+        initialSince={selectedDay}
+        initialUntil={selectedDay}
+        destinationLabel="今日工作记录"
+        onAppendMarkdown={(md, commits) => {
+          const merged = logContent.trim() ? `${logContent.trim()}\n\n${md}` : md;
+          upsertDailyLog(selectedDay, merged);
+          showToast(`已将 ${commits.length} 条 Git 提交追加到今日工作记录`);
+        }}
+      />
     </div>
   );
 };

@@ -76,7 +76,8 @@ import {
   PeriodReportData,
   renderReportFromTemplate
 } from '../shared/reportEngine';
-import { AlertAction } from '../shared/ipc';
+import { AlertAction, GitCommitItem } from '../shared/ipc';
+import { commitToCompletedTodo, isCommitAlreadyImported } from '../shared/gitTrace';
 import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
 import { ConfirmDialogOptions } from '../components/ConfirmDialog';
 
@@ -255,6 +256,10 @@ interface AppContextValue {
   quickCaptureShortcutError: string | null;
   quitAppSafely: () => Promise<void>;
   importTyporaFromPicker: (mode: 'folder' | 'files') => Promise<void>;
+  importGitCommitsAsTodos: (
+    commits: GitCommitItem[],
+    options?: { includeRepoPrefix?: boolean }
+  ) => { added: number; skipped: number };
   exportWeekMarkdown: (anchorDate: Date) => Promise<void>;
   exportAllMarkdown: () => Promise<void>;
   triggerWebDAVSync: (silent?: boolean) => Promise<void>;
@@ -2383,6 +2388,38 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     [ensureTag, bumpAchievementCounter, showToast]
   );
 
+  const importGitCommitsAsTodos = useCallback(
+    (commits: GitCommitItem[], options?: { includeRepoPrefix?: boolean }) => {
+      if (commits.length === 0) return { added: 0, skipped: 0 };
+      const existing = stateRef.current.todos;
+      const freshTodos: TodoItem[] = [];
+      let skipped = 0;
+
+      for (const commit of commits) {
+        if (isCommitAlreadyImported(commit, [...freshTodos, ...existing])) {
+          skipped += 1;
+          continue;
+        }
+        const todo = commitToCompletedTodo(commit, options);
+        todo.tags.forEach((tag) => ensureTag(tag));
+        freshTodos.push(todo);
+      }
+
+      if (freshTodos.length > 0) {
+        const nextTodos = [...freshTodos, ...existing];
+        stateRef.current.todos = nextTodos;
+        setTodos(nextTodos);
+        const dupHint = skipped > 0 ? `（跳过 ${skipped} 条重复）` : '';
+        showToast(`已从 Git 导入 ${freshTodos.length} 条已完成记录${dupHint}`);
+      } else if (skipped > 0) {
+        showToast(`所选 ${skipped} 条 Git 提交已导入过，已自动跳过`);
+      }
+
+      return { added: freshTodos.length, skipped };
+    },
+    [ensureTag, showToast]
+  );
+
   const exportWeekMarkdown = useCallback(
     async (anchorDate: Date) => {
       const wk = weekKey(anchorDate);
@@ -3148,6 +3185,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     quickCaptureShortcutError,
     quitAppSafely,
     importTyporaFromPicker,
+    importGitCommitsAsTodos,
     exportWeekMarkdown,
     exportAllMarkdown,
     triggerWebDAVSync,

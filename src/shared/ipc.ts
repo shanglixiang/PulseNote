@@ -37,6 +37,58 @@ export interface AICompletionResult {
   error?: string | null;
 }
 
+export interface GitRepoInfo {
+  name: string;
+  path: string;
+  branch: string;
+  authorName: string;
+  authorEmail: string;
+}
+
+export interface GitRepoInput {
+  name: string;
+  path: string;
+  defaultTag?: string | null;
+}
+
+export interface GitScanRequest {
+  repos: GitRepoInput[];
+  since: string;
+  until: string;
+  authorFilter?: string | null;
+  onlyMine: boolean;
+  includeMerges: boolean;
+  maxCommitsPerRepo?: number | null;
+}
+
+export interface GitCommitItem {
+  hash: string;
+  shortHash: string;
+  repoName: string;
+  repoPath: string;
+  authorName: string;
+  authorEmail: string;
+  committedAt: string;
+  subject: string;
+  defaultTag?: string | null;
+}
+
+export interface GitRepoScanStatus {
+  repoName: string;
+  repoPath: string;
+  ok: boolean;
+  commitCount: number;
+  error?: string | null;
+}
+
+export interface GitScanResponse {
+  ok: boolean;
+  commits: GitCommitItem[];
+  repoStatuses: GitRepoScanStatus[];
+  detectedAuthors: string[];
+  error?: string | null;
+}
+
 export interface PulseNoteAPI {
   platform: string;
   loadWorkspace(): Promise<WorkspaceLoadResponse>;
@@ -77,6 +129,9 @@ export interface PulseNoteAPI {
     defaultFileName: string;
     content: string;
   }): Promise<{ ok: boolean; filePath?: string; error?: string }>;
+
+  detectGitRepos(folder: string): Promise<GitRepoInfo[]>;
+  scanGitCommits(request: GitScanRequest): Promise<GitScanResponse>;
 
   showNotification(payload: { title: string; body: string; sound?: boolean }): Promise<void>;
   showFloatingAlert(payload: ReminderAlertPayload): Promise<void>;

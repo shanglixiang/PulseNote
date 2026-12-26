@@ -8,6 +8,7 @@ import {
   ChevronUp,
   ClipboardCopy,
   Download,
+  GitCommitHorizontal,
   Layers,
   Loader2,
   RotateCcw,
@@ -25,7 +26,9 @@ import {
   addingWeeks,
   dayKey,
   daysOfWeek,
+  endOfWeek,
   startOfDay,
+  startOfWeek,
   weekDisplayTitle,
   weekKey,
   weekRangeText,
@@ -40,6 +43,7 @@ import { useApp } from '../store/AppContext';
 import { QuickAddBar } from '../components/QuickAddBar';
 import { TodoRow } from '../components/TodoRow';
 import { MarkdownEditor } from '../components/MarkdownEditor';
+import { GitTraceModal } from '../components/GitTraceModal';
 
 const WEEKLY_TABS: Array<{ id: WeeklyTabMode; label: string }> = [
   { id: 'todos', label: '周待办' },
@@ -89,6 +93,7 @@ export const WeeklyView: React.FC = () => {
   const [aiPolishing, setAiPolishing] = useState(false);
   const [preAiBackup, setPreAiBackup] = useState<{ wk: string; content: string } | null>(null);
   const [copiedIM, setCopiedIM] = useState(false);
+  const [gitModalOpen, setGitModalOpen] = useState(false);
 
   useEffect(() => {
     setTemplateId(settings.defaultReportTemplate || 'standard');
@@ -187,15 +192,27 @@ export const WeeklyView: React.FC = () => {
             已完成 {completedWeekly.length} / {weekTodos.length} 项 · 直接点击左侧圆圈即可勾选完成
           </div>
         </div>
-        {pendingWeekly.length > 0 && (
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => rolloverWeekUnfinishedToNextWeek(selectedWeekAnchor)}
-          >
-            <ArrowRightCircle size={13} /> 未完成顺延至下周
-          </button>
-        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          {tab === 'todos' && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setGitModalOpen(true)}
+              title="扫描本周本地 Git 提交，导入为已完成记录或追加至周总结"
+            >
+              <GitCommitHorizontal size={13} color="#8b5cf6" /> Git 采集
+            </button>
+          )}
+          {pendingWeekly.length > 0 && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => rolloverWeekUnfinishedToNextWeek(selectedWeekAnchor)}
+            >
+              <ArrowRightCircle size={13} /> 未完成顺延至下周
+            </button>
+          )}
+        </div>
       </div>
 
       <QuickAddBar
@@ -300,6 +317,15 @@ export const WeeklyView: React.FC = () => {
             onClick={() => generateSmartWeeklySummary(selectedWeekAnchor, templateId)}
           >
             <Sparkles size={13} /> 汇总本周完成
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setGitModalOpen(true)}
+            title="扫描本周本地 Git 提交，追加到周总结草稿后可直接配合「AI 润色」"
+          >
+            <GitCommitHorizontal size={13} color="#8b5cf6" /> Git 采集
           </button>
 
           <select
@@ -461,6 +487,22 @@ export const WeeklyView: React.FC = () => {
           </div>
         )}
       </div>
+
+      <GitTraceModal
+        open={gitModalOpen}
+        onClose={() => setGitModalOpen(false)}
+        initialSince={startOfWeek(selectedWeekAnchor)}
+        initialUntil={endOfWeek(selectedWeekAnchor)}
+        destinationLabel="本周总结"
+        onAppendMarkdown={(md, commits) => {
+          const merged = summaryContent.trim() ? `${summaryContent.trim()}\n\n${md}` : md;
+          upsertWeeklySummary(wk, merged);
+          if (tab === 'todos' && enabledTabs.includes('summary')) {
+            setTab('summary');
+          }
+          showToast(`已将 ${commits.length} 条 Git 提交追加到 ${wk} 周总结，可直接点击「AI 润色」`);
+        }}
+      />
     </div>
   );
 };

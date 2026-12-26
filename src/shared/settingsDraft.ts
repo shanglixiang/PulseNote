@@ -1,4 +1,4 @@
-import { AppSettings } from './types';
+import { AppSettings, GitRepoConfig } from './types';
 
 export const EDITABLE_SETTINGS_KEYS = [
   'dailyMorningReminderEnabled',
@@ -51,7 +51,11 @@ export const EDITABLE_SETTINGS_KEYS = [
   'pomodoroShortBreakMinutes',
   'pomodoroLongBreakMinutes',
   'pomodoroLongBreakInterval',
-  'pomodoroAutoStartBreak'
+  'pomodoroAutoStartBreak',
+  'gitTraceRepos',
+  'gitTraceAuthorFilter',
+  'gitTraceOnlyMine',
+  'gitTraceIncludeMerges'
 ] as const satisfies ReadonlyArray<keyof AppSettings>;
 
 export const SYNC_SETTINGS_KEYS = [
@@ -67,6 +71,30 @@ export const SYNC_SETTINGS_KEYS = [
   'webDAVProxyURL'
 ] as const satisfies ReadonlyArray<keyof AppSettings>;
 
+function sanitizeGitRepos(raw: unknown): GitRepoConfig[] {
+  if (!Array.isArray(raw)) return [];
+  const out: GitRepoConfig[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Partial<GitRepoConfig>;
+    const path = typeof r.path === 'string' ? r.path.trim() : '';
+    if (!path) continue;
+    const name =
+      (typeof r.name === 'string' ? r.name.trim() : '') ||
+      path.split(/[\\/]/).filter(Boolean).pop() ||
+      path;
+    const defaultTag = typeof r.defaultTag === 'string' ? r.defaultTag.trim() : '';
+    out.push({
+      id: typeof r.id === 'string' && r.id.trim() ? r.id.trim() : path,
+      name,
+      path,
+      enabled: r.enabled !== false,
+      ...(defaultTag ? { defaultTag } : {})
+    });
+  }
+  return out;
+}
+
 function normalizeValueForCompare(key: keyof AppSettings, value: unknown): unknown {
   if (
     key === 'customStorageFolderPath' ||
@@ -79,9 +107,13 @@ function normalizeValueForCompare(key: keyof AppSettings, value: unknown): unkno
     key === 'updateMirrorPrefix' ||
     key === 'aiBaseURL' ||
     key === 'aiModel' ||
-    key === 'aiApiKey'
+    key === 'aiApiKey' ||
+    key === 'gitTraceAuthorFilter'
   ) {
     return typeof value === 'string' ? value.trim() : '';
+  }
+  if (key === 'gitTraceRepos') {
+    return sanitizeGitRepos(value);
   }
   if (key === 'webDAVRemoteFolder') {
     return (typeof value === 'string' ? value.trim() : '') || 'PulseNote';
@@ -90,11 +122,20 @@ function normalizeValueForCompare(key: keyof AppSettings, value: unknown): unkno
 }
 
 function valuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
-    return a.every((v, i) => v === b[i]);
+    return a.every((v, i) => valuesEqual(v, b[i]));
   }
-  return a === b;
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const aObj = a as Record<string, unknown>;
+    const bObj = b as Record<string, unknown>;
+    const aKeys = Object.keys(aObj).filter((k) => aObj[k] !== undefined);
+    const bKeys = Object.keys(bObj).filter((k) => bObj[k] !== undefined);
+    if (aKeys.length !== bKeys.length) return false;
+    return aKeys.every((k) => valuesEqual(aObj[k], bObj[k]));
+  }
+  return false;
 }
 
 export function hasSettingsKeysChanged(
@@ -124,9 +165,12 @@ export function sanitizeSettingsDraft(draft: AppSettings): Partial<AppSettings> 
       key === 'updateMirrorPrefix' ||
       key === 'aiBaseURL' ||
       key === 'aiModel' ||
-      key === 'aiApiKey'
+      key === 'aiApiKey' ||
+      key === 'gitTraceAuthorFilter'
     ) {
       patch[key] = (typeof raw === 'string' ? raw.trim() : '') as never;
+    } else if (key === 'gitTraceRepos') {
+      patch[key] = sanitizeGitRepos(raw) as never;
     } else if (key === 'webDAVRemoteFolder') {
       patch[key] = ((typeof raw === 'string' ? raw.trim() : '') || 'PulseNote') as never;
     } else if (key === 'webDAVAutoSyncMinutes') {

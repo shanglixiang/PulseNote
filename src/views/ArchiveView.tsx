@@ -8,6 +8,7 @@ import {
   Download,
   FileCheck2,
   FolderInput,
+  GitCommitHorizontal,
   ListChecks,
   Loader2,
   RotateCcw,
@@ -29,6 +30,7 @@ import {
 import { formatFocusMinutes } from '../shared/focusEngine';
 import { useApp } from '../store/AppContext';
 import { MarkdownEditor } from '../components/MarkdownEditor';
+import { GitTraceModal } from '../components/GitTraceModal';
 
 type ArchiveSubTab = 'weeks' | 'reports';
 type MultiPeriodKind = 'monthly' | 'quarterly' | 'yearly';
@@ -68,6 +70,7 @@ export const ArchiveView: React.FC = () => {
   const [aiPolishing, setAiPolishing] = useState(false);
   const [preAiBackup, setPreAiBackup] = useState<string | null>(null);
   const [copiedIM, setCopiedIM] = useState(false);
+  const [gitModalOpen, setGitModalOpen] = useState(false);
 
   const availableYears = useMemo(() => {
     const yrs = new Set<number>([now.getFullYear(), now.getFullYear() - 1]);
@@ -542,6 +545,15 @@ export const ArchiveView: React.FC = () => {
                     <Sparkles size={13} /> 重新聚合
                   </button>
 
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setGitModalOpen(true)}
+                    title="扫描当前报告周期内的本地 Git 提交，追加到报告草稿以辅助月报/季报/年终述职"
+                  >
+                    <GitCommitHorizontal size={13} color="#8b5cf6" /> Git 采集
+                  </button>
+
                   <select
                     className="chip-select"
                     value={aiStyle}
@@ -622,6 +634,18 @@ export const ArchiveView: React.FC = () => {
           </div>
         )}
       </div>
+
+      <GitTraceModal
+        open={gitModalOpen}
+        onClose={() => setGitModalOpen(false)}
+        initialSince={periodData.startDate}
+        initialUntil={periodData.endDate}
+        destinationLabel="当前周期报告"
+        onAppendMarkdown={(md, commits) => {
+          setReportDraft((prev) => (prev.trim() ? `${prev.trim()}\n\n${md}` : md));
+          showToast(`已将 ${commits.length} 条 Git 提交追加到「${periodData.title}」`);
+        }}
+      />
     </div>
   );
 };
