@@ -484,6 +484,65 @@ pub fn save_settings_json(
     Ok(active_dir.to_string_lossy().to_string())
 }
 
+pub fn validate_backup_json_value(val: &Value) -> Result<(), String> {
+    let Some(obj) = val.as_object() else {
+        return Err("备份文件格式无效：根节点必须是 JSON 对象".to_string());
+    };
+    let has_todos = obj.get("todos").map(|v| v.is_array()).unwrap_or(false);
+    let has_notes = obj.get("notes").map(|v| v.is_array()).unwrap_or(false);
+    if !has_todos && !has_notes {
+        return Err("所选文件不是有效的轻笺 PulseNote 工作区快照（缺少 todos / notes 数据）".to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn export_workspace_backup(
+    storage_state: State<'_, StorageState>,
+    snapshot: Value,
+    target_path: String,
+) -> Result<String, String> {
+    let trimmed = target_path.trim();
+    if trimmed.is_empty() {
+        return Err("导出文件路径不能为空".to_string());
+    }
+    let clean = normalize_fs_path(Path::new(trimmed));
+    let serialized = serde_json::to_string_pretty(&snapshot)
+        .map_err(|e| format!("序列化备份快照失败: {e}"))?;
+    let seq = storage_state.tmp_seq.fetch_add(1, Ordering::Relaxed);
+    atomic_write_string(&clean, &serialized, false, seq)?;
+    Ok(clean.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn read_workspace_backup_file(file_path: String) -> Result<Value, String> {
+    let trimmed = file_path.trim();
+    if trimmed.is_empty() {
+        return Err("备份文件路径不能为空".to_string());
+    }
+    let clean = normalize_fs_path(Path::new(trimmed));
+    let text = fs::read_to_string(&clean)
+        .map_err(|e| format!("读取备份文件失败 ({}): {e}", clean.display()))?;
+    let val: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("解析 JSON 备份文件失败：{e}"))?;
+    validate_backup_json_value(&val)?;
+    Ok(val)
+}
+
+#[cfg(test)]
+mod backup_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn validates_workspace_backup_json_payloads() {
+        assert!(validate_backup_json_value(&json!({ "todos": [], "notes": [] })).is_ok());
+        assert!(validate_backup_json_value(&json!({ "todos": [] })).is_ok());
+        assert!(validate_backup_json_value(&json!([])).is_err());
+        assert!(validate_backup_json_value(&json!({ "hello": "world" })).is_err());
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MarkdownFileEntry {

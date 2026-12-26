@@ -78,6 +78,7 @@ import {
 } from '../shared/reportEngine';
 import { AlertAction, GitCommitItem } from '../shared/ipc';
 import { commitToCompletedTodo, isCommitAlreadyImported } from '../shared/gitTrace';
+import { applyBackupSnapshot, summarizeBackupSnapshot } from '../shared/backup';
 import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
 import { ConfirmDialogOptions } from '../components/ConfirmDialog';
 
@@ -152,6 +153,9 @@ interface AppContextValue {
   setSettingsOpen: (open: boolean) => void;
   settingsInitialTab: SettingsTabId;
   openSettingsTab: (tab?: SettingsTabId) => void;
+  onboardingOpen: boolean;
+  setOnboardingOpen: (open: boolean) => void;
+  completeOnboarding: () => Promise<void>;
   appVersion: string;
   updateInfo: UpdateCheckResult | null;
   checkingUpdate: boolean;
@@ -262,6 +266,8 @@ interface AppContextValue {
   ) => { added: number; skipped: number };
   exportWeekMarkdown: (anchorDate: Date) => Promise<void>;
   exportAllMarkdown: () => Promise<void>;
+  exportJsonBackup: () => Promise<void>;
+  importJsonBackup: (mode: 'merge' | 'replace') => Promise<void>;
   triggerWebDAVSync: (silent?: boolean) => Promise<void>;
   previewMorningBriefing: () => void;
   previewTodoAlert: (todo: TodoItem) => void;
@@ -416,6 +422,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const [searchQuery, setSearchQuery] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId>('reminders');
+  const [onboardingOpen, setOnboardingOpen] = useState(false);
   const [appVersion, setAppVersion] = useState('1.0.0');
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -605,6 +612,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setAchievements(seed.achievements ?? defaultAchievementState(true));
           setFocusSessions([]);
           skipNextSaveRef.current = false;
+          if (!res.settings.onboardingCompleted) {
+            setOnboardingOpen(true);
+          }
         } else {
           setTodos([]);
           setNotes([]);
@@ -2460,6 +2470,122 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     }
   }, [showToast]);
 
+  const exportJsonBackup = useCallback(async () => {
+    const cur = stateRef.current;
+    const snapshot: WorkspaceSnapshot = {
+      schemaVersion: 1,
+      todos: cur.todos,
+      notes: cur.notes,
+      tags: cur.tags,
+      customDayMarks: cur.customDayMarks,
+      achievements: cur.achievements,
+      ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
+      updatedAt: new Date().toISOString()
+    };
+    const res = await window.pulseNote.exportWorkspaceBackup(snapshot);
+    if (res.ok && res.filePath) {
+      showToast(`已导出完整 JSON 快照备份：${res.filePath}`);
+    } else if (!res.cancelled && res.error) {
+      showToast(`导出备份失败：${res.error}`);
+    }
+  }, [showToast]);
+
+  const importJsonBackup = useCallback(
+    async (mode: 'merge' | 'replace') => {
+      const picked = await window.pulseNote.pickAndReadWorkspaceBackup();
+      if (picked.cancelled) return;
+      if (!picked.ok || !picked.snapshot) {
+        showToast(picked.error || '读取备份文件失败');
+        return;
+      }
+
+      const info = summarizeBackupSnapshot(picked.snapshot);
+      const timeText = (() => {
+        const d = new Date(info.updatedAt);
+        return Number.isNaN(d.getTime()) ? info.updatedAt : d.toLocaleString('zh-CN');
+      })();
+
+      const isReplace = mode === 'replace';
+      const confirmed = await requestConfirm({
+        title: isReplace ? '确认覆盖恢复 JSON 快照？' : '确认从 JSON 快照合并恢复？',
+        description: `备份包含 ${info.todoCount} 条待办（已完成 ${info.completedCount} 条）、${info.noteCount} 篇日志/周报/便签、${info.tagCount} 个标签${
+          info.focusCount > 0 ? `、${info.focusCount} 条专注记录` : ''
+        }（快照时间：${timeText}）。\n\n${
+          isReplace
+            ? '覆盖恢复将以备份快照替换当前工作区（恢复前系统会自动刷新本地备份）。'
+            : '合并恢复会保留你当前全部未冲突数据，并将备份中缺失或更新的记录无损并入。'
+        }`,
+        confirmLabel: isReplace ? '确认覆盖恢复' : '确认合并恢复',
+        danger: isReplace
+      });
+      if (!confirmed) return;
+
+      const cur = stateRef.current;
+      const currentSnapshot: WorkspaceSnapshot = {
+        schemaVersion: 1,
+        todos: cur.todos,
+        notes: cur.notes,
+        tags: cur.tags,
+        customDayMarks: cur.customDayMarks,
+        achievements: cur.achievements,
+        ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
+        updatedAt: new Date().toISOString()
+      };
+
+      if (isReplace) {
+        // Flush current workspace to disk first so rolling backup preserves pre-restore data
+        persistSnapshotNow();
+      }
+
+      const nextSnapshot = applyBackupSnapshot(currentSnapshot, picked.snapshot, mode);
+      const nextTags = nextSnapshot.tags.length > 0 ? nextSnapshot.tags : DEFAULT_TAGS;
+      const nextMarks = nextSnapshot.customDayMarks ?? {};
+      const nextAch = nextSnapshot.achievements ?? cur.achievements;
+      const nextSessions = nextSnapshot.focusSessions ?? [];
+
+      storageProtectedRef.current = false;
+      setStorageLoadError(null);
+      stateRef.current = {
+        ...cur,
+        todos: nextSnapshot.todos,
+        notes: nextSnapshot.notes,
+        tags: nextTags,
+        customDayMarks: nextMarks,
+        achievements: nextAch,
+        focusSessions: nextSessions
+      };
+      setTodos(nextSnapshot.todos);
+      setNotes(nextSnapshot.notes);
+      setTags(nextTags);
+      setCustomDayMarks(nextMarks);
+      setAchievements(nextAch);
+      setFocusSessions(nextSessions);
+      persistSnapshotNow({
+        todos: nextSnapshot.todos,
+        notes: nextSnapshot.notes,
+        tags: nextTags,
+        customDayMarks: nextMarks,
+        achievements: nextAch,
+        focusSessions: nextSessions
+      });
+
+      const finalInfo = summarizeBackupSnapshot(nextSnapshot);
+      showToast(
+        isReplace
+          ? `已覆盖恢复快照（${finalInfo.todoCount} 条待办 · ${finalInfo.noteCount} 篇笔记）`
+          : `已合并恢复快照（当前共 ${finalInfo.todoCount} 条待办 · ${finalInfo.noteCount} 篇笔记）`
+      );
+    },
+    [requestConfirm, persistSnapshotNow, showToast]
+  );
+
+  const completeOnboarding = useCallback(async () => {
+    setOnboardingOpen(false);
+    if (!stateRef.current.settings.onboardingCompleted) {
+      await updateSettings({ onboardingCompleted: true });
+    }
+  }, [updateSettings]);
+
   // WebDAV Sync
   const triggerWebDAVSync = useCallback(
     async (silent = false) => {
@@ -3110,6 +3236,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     setSettingsOpen,
     settingsInitialTab,
     openSettingsTab,
+    onboardingOpen,
+    setOnboardingOpen,
+    completeOnboarding,
     appVersion,
     updateInfo,
     checkingUpdate,
@@ -3188,6 +3317,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     importGitCommitsAsTodos,
     exportWeekMarkdown,
     exportAllMarkdown,
+    exportJsonBackup,
+    importJsonBackup,
     triggerWebDAVSync,
     previewMorningBriefing,
     previewTodoAlert,

@@ -25,6 +25,7 @@ import {
   renderWeeklyTodosMarkdown
 } from '../shared/typoraParser';
 import { dayKey, weekKey } from '../shared/dateHelpers';
+import { buildBackupFileName } from '../shared/backup';
 import { syncSnapshotWithRemote } from '../shared/webdavSync';
 import {
   GITHUB_LATEST_RELEASE_API,
@@ -356,10 +357,51 @@ export function installTauriBridge(): void {
       invoke<string[]>('pick_files', {
         title: options?.title ?? null,
         extensions: options?.extensions ?? null,
-        multi: options?.multi ?? true
+        multi: options?.multi ?? true,
+        filterName: options?.filterName ?? null
       }),
 
     openExternal: (url) => invoke<void>('open_external_url', { url }),
+
+    async exportWorkspaceBackup(snapshot) {
+      try {
+        const targetPath = await invoke<string | null>('save_file_dialog', {
+          title: '导出轻笺 PulseNote 完整数据快照',
+          defaultName: buildBackupFileName(new Date()),
+          extensions: ['json'],
+          filterName: 'JSON 快照备份'
+        });
+        if (!targetPath) return { ok: false, cancelled: true };
+        const writtenPath = await invoke<string>('export_workspace_backup', {
+          snapshot,
+          targetPath
+        });
+        return { ok: true, filePath: writtenPath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
+
+    async pickAndReadWorkspaceBackup() {
+      try {
+        const files = await api.pickFiles({
+          title: '选择轻笺 PulseNote JSON 快照备份文件',
+          extensions: ['json'],
+          multi: false,
+          filterName: 'JSON 快照备份'
+        });
+        if (files.length === 0) return { ok: false, cancelled: true };
+        const filePath = files[0];
+        const raw = await invoke<unknown>('read_workspace_backup_file', { filePath });
+        const snapshot = normalizeWorkspaceSnapshot(raw);
+        if (!snapshot) {
+          return { ok: false, error: '无法解析所选快照文件，请确认文件完整有效' };
+        }
+        return { ok: true, snapshot, filePath };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    },
 
     async importTyporaPaths(paths): Promise<TyporaImportResult> {
       const entries = await invoke<Array<{ path: string; baseName: string; content: string }>>(
@@ -452,7 +494,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, folderUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.7'
+          'User-Agent': 'PulseNote-Desktop/1.8'
         };
         const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' }, settings);
         if (![200, 204, 207].includes(res.status)) {
@@ -480,7 +522,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, fileUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.7'
+          'User-Agent': 'PulseNote-Desktop/1.8'
         };
         await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers, settings);
 

@@ -507,6 +507,7 @@ async fn pick_files(
     title: Option<String>,
     extensions: Option<Vec<String>>,
     multi: Option<bool>,
+    filter_name: Option<String>,
 ) -> Vec<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
     let mut builder = app.dialog().file().set_parent(&window);
@@ -515,7 +516,8 @@ async fn pick_files(
     }
     if let Some(exts) = extensions {
         let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
-        builder = builder.add_filter("Markdown 文件", &refs);
+        let label = filter_name.as_deref().unwrap_or("支持的文件");
+        builder = builder.add_filter(label, &refs);
     }
     if multi.unwrap_or(true) {
         builder.pick_files(move |fps| {
@@ -537,6 +539,39 @@ async fn pick_files(
         });
     }
     rx.await.unwrap_or_default()
+}
+
+#[tauri::command]
+async fn save_file_dialog(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+    default_name: Option<String>,
+    extensions: Option<Vec<String>>,
+    filter_name: Option<String>,
+) -> Option<String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut builder = app.dialog().file().set_parent(&window);
+    if let Some(t) = title {
+        builder = builder.set_title(t);
+    }
+    if let Some(name) = default_name {
+        if !name.trim().is_empty() {
+            builder = builder.set_file_name(name.trim());
+        }
+    }
+    if let Some(exts) = extensions {
+        let refs: Vec<&str> = exts.iter().map(|s| s.as_str()).collect();
+        let label = filter_name.as_deref().unwrap_or("JSON 备份文件");
+        builder = builder.add_filter(label, &refs);
+    }
+    builder.save_file(move |fp| {
+        let path = fp
+            .and_then(|p| p.into_path().ok())
+            .map(|p| storage::normalize_fs_path(&p).to_string_lossy().to_string());
+        let _ = tx.send(path);
+    });
+    rx.await.ok().flatten()
 }
 
 #[tauri::command]
@@ -1035,6 +1070,8 @@ pub fn run() {
             storage::read_workspace_at_folder,
             storage::save_workspace_json,
             storage::save_settings_json,
+            storage::export_workspace_backup,
+            storage::read_workspace_backup_file,
             storage::read_markdown_files,
             storage::write_text_files,
             storage::webdav_request,
@@ -1050,6 +1087,7 @@ pub fn run() {
             open_external_url,
             pick_folder,
             pick_files,
+            save_file_dialog,
             show_system_notification,
             show_floating_alert,
             dismiss_floating_alert,

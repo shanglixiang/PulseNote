@@ -398,6 +398,9 @@ export interface AppSettings {
   gitTraceAuthorFilter: string;
   gitTraceOnlyMine: boolean;
   gitTraceIncludeMerges: boolean;
+
+  // First-run onboarding guide
+  onboardingCompleted: boolean;
 }
 
 export function defaultSettings(): AppSettings {
@@ -474,7 +477,9 @@ export function defaultSettings(): AppSettings {
     gitTraceRepos: [],
     gitTraceAuthorFilter: '',
     gitTraceOnlyMine: true,
-    gitTraceIncludeMerges: false
+    gitTraceIncludeMerges: false,
+
+    onboardingCompleted: false
   };
 }
 
@@ -901,5 +906,6 @@ export function normalizeSettings(raw: unknown): AppSettings {
   merged.gitTraceOnlyMine =
     typeof merged.gitTraceOnlyMine === 'boolean' ? merged.gitTraceOnlyMine : true;
   merged.gitTraceIncludeMerges = Boolean(merged.gitTraceIncludeMerges);
+  merged.onboardingCompleted = Boolean(merged.onboardingCompleted);
   return merged;
 }

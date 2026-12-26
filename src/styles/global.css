@@ -3885,3 +3885,141 @@ button.ach-heat-cell:not(:disabled):hover {
 .git-settings-repo-row.disabled {
   opacity: 0.58;
 }
+
+/* ===== First-Run Onboarding Wizard ===== */
+.onboarding-modal {
+  display: flex;
+  flex-direction: column;
+}
+
+.onboarding-stepper {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-panel);
+  flex-wrap: wrap;
+}
+
+.onboarding-step-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: 99px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.onboarding-step-pill.active {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.onboarding-step-pill.done {
+  color: #10b981;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+
+.onboarding-step-num {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--bg-pill);
+}
+
+.onboarding-step-pill.active .onboarding-step-num {
+  background: var(--accent);
+  color: #fff;
+}
+
+.onboarding-step-pill.done .onboarding-step-num {
+  background: #10b981;
+  color: #fff;
+}
+
+.onboarding-body {
+  padding: 18px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.onboarding-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.onboarding-feature-card {
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.onboarding-feature-card strong {
+  font-size: 13.5px;
+}
+
+.onboarding-feature-card p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}
+
+.onboarding-feature-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.onboarding-try-box {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.onboarding-action-card {
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.onboarding-privacy-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(16, 185, 129, 0.09);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.55;
+}

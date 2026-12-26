@@ -43,6 +43,7 @@ import { TodoRow } from './components/TodoRow';
 import { AchievementToast } from './components/AchievementToast';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { FocusCockpitModal, FocusTimerStrip } from './components/FocusTimerBar';
+import { OnboardingModal } from './components/OnboardingModal';
 import { formatDurationClock } from './shared/focusEngine';
 
 const SearchResultsView: React.FC = () => {
@@ -1020,6 +1021,7 @@ const MainWorkspaceShell: React.FC = () => {
       </main>
 
       <SettingsModal />
+      <OnboardingModal />
       <TrashModal open={trashOpen} onClose={() => setTrashOpen(false)} />
       <FocusCockpitModal open={focusCockpitOpen} onClose={() => setFocusCockpitOpen(false)} />
       <ConfirmDialog options={confirmDialog} onResolve={resolveConfirm} />

@@ -5,8 +5,10 @@ import {
   Check,
   CheckCircle2,
   Cloud,
+  Compass,
   Download,
   ExternalLink,
+  FileArchive,
   FileCode2,
   FolderGit2,
   FolderInput,
@@ -23,6 +25,7 @@ import {
   Save,
   Sparkles,
   Trash2,
+  Upload,
   X,
   Zap
 } from 'lucide-react';
@@ -116,6 +119,7 @@ export const SettingsModal: React.FC = () => {
     settingsOpen,
     setSettingsOpen,
     settingsInitialTab,
+    setOnboardingOpen,
     appVersion,
     updateInfo,
     checkingUpdate,
@@ -128,6 +132,8 @@ export const SettingsModal: React.FC = () => {
     defaultDataPath,
     importTyporaFromPicker,
     exportAllMarkdown,
+    exportJsonBackup,
+    importJsonBackup,
     triggerWebDAVSync,
     previewMorningBriefing,
     isSyncing,
@@ -1357,6 +1363,42 @@ export const SettingsModal: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  <div>
+                    <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <FileArchive size={14} color="var(--accent)" />
+                      完整 JSON 快照备份与恢复
+                    </strong>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
+                      一键导出包含全部待办、子任务、日志、周总结、专注记录与成就的完整快照文件（本机同时自动在 <code>backups/</code> 滚动保留最近 12 份快照）。
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void exportJsonBackup()}
+                    >
+                      <Download size={13} /> 导出 JSON 快照备份
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void importJsonBackup('merge')}
+                    >
+                      <Upload size={13} /> 从备份合并恢复（推荐）
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ color: '#ef4444' }}
+                      onClick={() => void importJsonBackup('replace')}
+                    >
+                      覆盖恢复快照
+                    </button>
+                  </div>
+                </div>
+
                 <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
                   <div className="switch-row">
                     <div>
@@ -2269,6 +2311,16 @@ export const SettingsModal: React.FC = () => {
                       onClick={() => void window.pulseNote.openExternal(GITHUB_RELEASES_URL)}
                     >
                       <ExternalLink size={13} /> 历史版本与下载页
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setSettingsOpen(false);
+                        setOnboardingOpen(true);
+                      }}
+                    >
+                      <Compass size={13} /> 重温新手引导
                     </button>
                   </div>
                 </div>

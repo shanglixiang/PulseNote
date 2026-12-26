@@ -97,8 +97,24 @@ export interface PulseNoteAPI {
   saveSettings(settings: AppSettings): Promise<{ ok: boolean; activeDataPath: string; error?: string }>;
   revealDataFolder(): Promise<void>;
   pickFolder(title?: string, initialDir?: string): Promise<string | null>;
-  pickFiles(options?: { title?: string; extensions?: string[]; multi?: boolean }): Promise<string[]>;
+  pickFiles(options?: {
+    title?: string;
+    extensions?: string[];
+    multi?: boolean;
+    filterName?: string;
+  }): Promise<string[]>;
   openExternal(url: string): Promise<void>;
+
+  exportWorkspaceBackup(
+    snapshot: WorkspaceSnapshot
+  ): Promise<{ ok: boolean; filePath?: string; cancelled?: boolean; error?: string }>;
+  pickAndReadWorkspaceBackup(): Promise<{
+    ok: boolean;
+    snapshot?: WorkspaceSnapshot;
+    filePath?: string;
+    cancelled?: boolean;
+    error?: string;
+  }>;
 
   importTyporaPaths(paths: string[]): Promise<TyporaImportResult>;
   exportTyporaWeek(payload: {
