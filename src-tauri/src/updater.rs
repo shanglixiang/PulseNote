@@ -72,10 +72,7 @@ pub async fn fetch_latest_github_release(app: AppHandle, api_url: String) -> Raw
     }
     .to_string();
 
-    let client = match reqwest::Client::builder()
-        .timeout(Duration::from_secs(15))
-        .build()
-    {
+    let client = match crate::storage::build_http_client("auto", None, 10, Some(15)) {
         Ok(c) => c,
         Err(e) => {
             return RawReleaseFetch {
@@ -89,12 +86,32 @@ pub async fn fetch_latest_github_release(app: AppHandle, api_url: String) -> Raw
         }
     };
 
-    let res = client
+    let ua = format!("PulseNote-Desktop/{current_version}");
+    let res = match client
         .get(&api_url)
         .header("Accept", "application/vnd.github+json")
-        .header("User-Agent", format!("PulseNote-Desktop/{current_version}"))
+        .header("User-Agent", &ua)
         .send()
-        .await;
+        .await
+    {
+        Ok(resp) => Ok(resp),
+        Err(first_err) => {
+            if let Ok(direct) = crate::storage::build_http_client("direct", None, 10, Some(15)) {
+                match direct
+                    .get(&api_url)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", &ua)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => Ok(resp),
+                    Err(_) => Err(first_err),
+                }
+            } else {
+                Err(first_err)
+            }
+        }
+    };
 
     match res {
         Ok(resp) => {
@@ -110,11 +127,7 @@ pub async fn fetch_latest_github_release(app: AppHandle, api_url: String) -> Raw
             }
         }
         Err(e) => {
-            let msg = if e.is_timeout() {
-                "检查更新超时，请检查网络连接（或前往 GitHub Release 页面手动查看）".to_string()
-            } else {
-                format!("检查更新失败：{e}")
-            };
+            let msg = format!("检查更新失败：{}", crate::storage::format_reqwest_error(&e));
             RawReleaseFetch {
                 status: 0,
                 current_version,
@@ -186,20 +199,28 @@ pub async fn download_update_file(
     }
 
     let version = app.package_info().version.to_string();
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(20))
-        .build()
+    let ua = format!("PulseNote-Desktop/{version}");
+    let client = crate::storage::build_http_client("auto", None, 20, None)
         .map_err(|e| format!("创建下载客户端失败: {e}"))?;
 
-    let resp = match client
-        .get(&download_url)
-        .header("User-Agent", format!("PulseNote-Desktop/{version}"))
-        .send()
-        .await
-    {
+    let send_res = match client.get(&download_url).header("User-Agent", &ua).send().await {
+        Ok(r) => Ok(r),
+        Err(first_err) => {
+            if let Ok(direct) = crate::storage::build_http_client("direct", None, 20, None) {
+                match direct.get(&download_url).header("User-Agent", &ua).send().await {
+                    Ok(r) => Ok(r),
+                    Err(_) => Err(first_err),
+                }
+            } else {
+                Err(first_err)
+            }
+        }
+    };
+
+    let resp = match send_res {
         Ok(r) => r,
         Err(e) => {
-            let msg = format!("下载连接失败：{e}");
+            let msg = format!("下载连接失败：{}", crate::storage::format_reqwest_error(&e));
             let _ = app.emit(
                 "updater:progress",
                 UpdateDownloadProgressPayload {

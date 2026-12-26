@@ -34,7 +34,7 @@ export interface PulseNoteAPI {
   saveWorkspace(snapshot: WorkspaceSnapshot): Promise<{ ok: boolean; error?: string }>;
   saveSettings(settings: AppSettings): Promise<{ ok: boolean; activeDataPath: string; error?: string }>;
   revealDataFolder(): Promise<void>;
-  pickFolder(title?: string): Promise<string | null>;
+  pickFolder(title?: string, initialDir?: string): Promise<string | null>;
   pickFiles(options?: { title?: string; extensions?: string[]; multi?: boolean }): Promise<string[]>;
   openExternal(url: string): Promise<void>;
 

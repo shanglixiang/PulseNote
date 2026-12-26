@@ -23,6 +23,7 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
       toggleTodoCompletion,
       updateTodo,
       deleteTodo,
+      requestConfirm,
       activeTags,
       todoById,
       tagByName,
@@ -209,7 +210,15 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
             type="button"
             className="todo-action-btn danger"
             title="删除待办"
-            onClick={() => deleteTodo(item.id)}
+            onClick={async () => {
+              const ok = await requestConfirm({
+                title: '确认删除该待办？',
+                description: `「${item.title}」将被移入回收站，可随时在回收站恢复。`,
+                confirmLabel: '移入回收站',
+                danger: true
+              });
+              if (ok) deleteTodo(item.id);
+            }}
           >
             <Trash2 size={13} />
           </button>

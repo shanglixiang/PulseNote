@@ -2,6 +2,7 @@ use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::error::Error as StdError;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,22 +14,31 @@ pub struct StorageState {
     pub last_backup_ms: Mutex<i64>,
     pub write_lock: Mutex<()>,
     pub tmp_seq: AtomicU64,
-    pub http_client: reqwest::Client,
 }
 
 impl Default for StorageState {
     fn default() -> Self {
-        let http_client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
         Self {
             last_backup_ms: Mutex::new(0),
             write_lock: Mutex::new(()),
             tmp_seq: AtomicU64::new(1),
-            http_client,
         }
     }
+}
+
+/// Strips Windows verbatim path prefix (`\\?\`) so displayed and saved paths stay clean and standard.
+pub fn normalize_fs_path(path: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{stripped}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
 }
 
 /// Resolves to ~/Library/Application Support/PulseNote on macOS
@@ -38,24 +48,74 @@ pub fn default_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
         .path()
         .data_dir()
         .map_err(|e| format!("无法获取系统应用数据目录: {e}"))?;
-    Ok(base.join("PulseNote"))
+    Ok(normalize_fs_path(&base.join("PulseNote")))
 }
 
 pub fn active_data_dir(app: &AppHandle, custom_folder: Option<&str>) -> Result<PathBuf, String> {
     if let Some(custom) = custom_folder {
         let trimmed = custom.trim();
         if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
+            let clean = normalize_fs_path(Path::new(trimmed));
+            return Ok(clean);
         }
     }
     default_data_dir(app)
 }
 
-fn ensure_dir(dir: &Path) -> Result<(), String> {
+pub fn ensure_dir(dir: &Path) -> Result<(), String> {
     if !dir.exists() {
         fs::create_dir_all(dir).map_err(|e| format!("创建目录失败 {}: {e}", dir.display()))?;
+    } else if !dir.is_dir() {
+        return Err(format!("目标路径不是有效目录: {}", dir.display()));
     }
     Ok(())
+}
+
+/// Verifies a storage directory exists (creating it if needed) and can be written to by PulseNote.
+pub fn validate_writable_dir(dir: &Path, seq: u64) -> Result<(), String> {
+    ensure_dir(dir)?;
+    let probe_path = dir.join(format!(
+        ".pulsenote_write_probe.{}.{}.tmp",
+        std::process::id(),
+        seq
+    ));
+    fs::write(&probe_path, b"ok").map_err(|e| {
+        format!(
+            "目录无写入权限或不可访问 ({})：{}。请选择用户有读写权限的目录（如文档目录或 D:\\PulseNoteData）",
+            dir.display(),
+            e
+        )
+    })?;
+    let _ = fs::remove_file(&probe_path);
+    Ok(())
+}
+
+#[cfg(windows)]
+fn is_transient_win_fs_error(err: &std::io::Error) -> bool {
+    matches!(err.kind(), std::io::ErrorKind::PermissionDenied)
+        || matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+#[cfg(windows)]
+fn rename_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    let delays_ms = [30u64, 60, 100, 150, 220];
+    let mut last_err = None;
+    for attempt in 0..=delays_ms.len() {
+        match fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = is_transient_win_fs_error(&e);
+                last_err = Some(e);
+                if !retryable || attempt == delays_ms.len() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(delays_ms[attempt]));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "rename failed")
+    }))
 }
 
 fn atomic_write_string(
@@ -93,20 +153,48 @@ fn atomic_write_string(
 
     #[cfg(windows)]
     {
-        // Keep a .bak copy before replacing on Windows so a failure mid-rename never drops data
+        // On Windows, cloud-sync daemons (OneDrive / Jianguoyun) or Windows Defender may hold
+        // brief locks on settings.json / workspace.json causing ERROR_SHARING_VIOLATION (32) or
+        // ERROR_ACCESS_DENIED (5) during rename. Keep a .bak copy, retry renames with backoff,
+        // and fall back to direct overwrite if a sync client blocks renaming the target file.
         let bak_path = file_path.with_extension("json.bak");
+        let mut backed_up_by_rename = false;
         if file_path.exists() {
             let _ = fs::remove_file(&bak_path);
-            fs::rename(file_path, &bak_path)
-                .map_err(|e| format!("备份旧文件失败 {}: {e}", file_path.display()))?;
+            if rename_with_retry(file_path, &bak_path).is_ok() {
+                backed_up_by_rename = true;
+            } else {
+                // Keep a copy backup and try direct in-place write below
+                let _ = fs::copy(file_path, &bak_path);
+            }
         }
-        if let Err(e) = fs::rename(&tmp_path, file_path) {
-            if bak_path.exists() && !file_path.exists() {
-                let _ = fs::rename(&bak_path, file_path);
+
+        if backed_up_by_rename || !file_path.exists() {
+            if let Err(e) = rename_with_retry(&tmp_path, file_path) {
+                // Fallback to direct write if rename is still blocked by antivirus/sync lock
+                if let Err(write_err) = fs::write(file_path, content.as_bytes()) {
+                    if backed_up_by_rename && bak_path.exists() && !file_path.exists() {
+                        let _ = rename_with_retry(&bak_path, file_path);
+                    }
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(format!(
+                        "提交写入失败 {}: {}（回退写入亦失败: {}）",
+                        file_path.display(),
+                        e,
+                        write_err
+                    ));
+                }
+                let _ = fs::remove_file(&tmp_path);
+            }
+        } else {
+            // Target stayed in place because another process held a rename handle; overwrite in place
+            if let Err(write_err) = fs::write(file_path, content.as_bytes()) {
+                let _ = fs::remove_file(&tmp_path);
+                return Err(format!("写入文件失败 {}: {write_err}", file_path.display()));
             }
             let _ = fs::remove_file(&tmp_path);
-            return Err(format!("提交写入失败 {}: {e}", file_path.display()));
         }
+
         let _ = fs::remove_file(&bak_path);
     }
 
@@ -271,10 +359,12 @@ pub struct FolderWorkspaceRead {
 #[tauri::command]
 pub fn read_workspace_at_folder(
     app: AppHandle,
+    storage_state: State<'_, StorageState>,
     custom_folder: Option<String>,
 ) -> Result<FolderWorkspaceRead, String> {
     let active_dir = active_data_dir(&app, custom_folder.as_deref())?;
-    ensure_dir(&active_dir)?;
+    let seq = storage_state.tmp_seq.fetch_add(1, Ordering::Relaxed);
+    validate_writable_dir(&active_dir, seq)?;
     let (raw_snapshot, is_first_run, _recovered, load_error) =
         read_workspace_snapshot_safe(&active_dir);
     Ok(FolderWorkspaceRead {
@@ -360,14 +450,18 @@ pub fn save_settings_json(
         .write_lock
         .lock()
         .map_err(|_| "获取配置写锁失败".to_string())?;
+
+    // Validate the target data directory FIRST so an invalid/read-only path never corrupts settings.json
+    let active_dir = active_data_dir(&app, custom_folder.as_deref())?;
+    let probe_seq = storage_state.tmp_seq.fetch_add(1, Ordering::Relaxed);
+    validate_writable_dir(&active_dir, probe_seq)?;
+
     let default_dir = default_data_dir(&app)?;
     let settings_path = default_dir.join("settings.json");
     let serialized = serde_json::to_string_pretty(&settings)
         .map_err(|e| format!("序列化 settings.json 失败: {e}"))?;
     let seq = storage_state.tmp_seq.fetch_add(1, Ordering::Relaxed);
     atomic_write_string(&settings_path, &serialized, true, seq)?;
-    let active_dir = active_data_dir(&app, custom_folder.as_deref())?;
-    ensure_dir(&active_dir)?;
     Ok(active_dir.to_string_lossy().to_string())
 }
 
@@ -440,7 +534,7 @@ pub struct RelativeTextFile {
 
 #[tauri::command]
 pub fn write_text_files(base_dir: String, files: Vec<RelativeTextFile>) -> Result<Vec<String>, String> {
-    let root = PathBuf::from(&base_dir);
+    let root = normalize_fs_path(Path::new(&base_dir));
     ensure_dir(&root)?;
     let mut written = Vec::with_capacity(files.len());
     for file in files {
@@ -464,27 +558,125 @@ pub fn write_text_files(base_dir: String, files: Vec<RelativeTextFile>) -> Resul
     Ok(written)
 }
 
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    let mut chain = Vec::new();
+    let mut cur: Option<&dyn StdError> = Some(err);
+    while let Some(e) = cur {
+        let msg = e.to_string();
+        if !chain.contains(&msg) {
+            chain.push(msg);
+        }
+        cur = e.source();
+    }
+    let detail = chain.join(" -> ");
+    let lower = detail.to_lowercase();
+
+    let hint = if err.is_timeout() || lower.contains("timed out") {
+        "连接超时（请检查网络，或尝试在代理策略中切换为「直连」或「自定义代理」）"
+    } else if lower.contains("proxy") || lower.contains("socks") || lower.contains("tunnel") {
+        "代理连接异常（请确认代理软件已启动且端口正确，或将代理策略切换为「直连（绕过代理）」）"
+    } else if lower.contains("certificate") || lower.contains("tls") || lower.contains("ssl") || lower.contains("handshake") {
+        "TLS/证书握手失败（若开启了抓包或系统代理，请尝试切换为「直连（绕过代理）」）"
+    } else if lower.contains("dns") || lower.contains("resolve") || lower.contains("no such host") {
+        "域名解析失败（请检查 DNS 或网络代理设置）"
+    } else if lower.contains("connection refused") || lower.contains("10061") {
+        "连接被拒绝（常见于系统代理指向了未启动的本地端口，建议切换为「直连（绕过代理）」）"
+    } else {
+        "网络请求异常"
+    };
+
+    format!("{hint}：{detail}")
+}
+
+/// Builds a fresh reqwest Client so Windows/macOS system proxy changes take effect immediately
+/// without restarting PulseNote. Supports system proxy, direct (no_proxy), and custom HTTP/SOCKS5 proxy.
+pub fn build_http_client(
+    proxy_mode: &str,
+    proxy_url: Option<&str>,
+    connect_timeout_secs: u64,
+    request_timeout_secs: Option<u64>,
+) -> Result<reqwest::Client, String> {
+    let make_builder = |use_native_certs: bool| -> Result<reqwest::ClientBuilder, String> {
+        let mut builder = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(connect_timeout_secs))
+            .tls_built_in_native_certs(use_native_certs);
+
+        if let Some(total) = request_timeout_secs {
+            builder = builder.timeout(Duration::from_secs(total));
+        }
+
+        match proxy_mode {
+            "direct" => {
+                builder = builder.no_proxy();
+            }
+            "custom" => {
+                let raw = proxy_url.unwrap_or("").trim();
+                if raw.is_empty() {
+                    return Err("已选择自定义代理，但代理地址为空".to_string());
+                }
+                let proxy = reqwest::Proxy::all(raw)
+                    .map_err(|e| format!("代理地址格式无效 ({raw}): {e}"))?;
+                builder = builder.no_proxy().proxy(proxy);
+            }
+            // "auto" and "system": use reqwest's built-in system-proxy (WinINET / macOS / env vars)
+            _ => {}
+        }
+
+        Ok(builder)
+    };
+
+    match make_builder(true)?.build() {
+        Ok(client) => Ok(client),
+        Err(_) => make_builder(false)?
+            .build()
+            .map_err(|e| format!("初始化 HTTP 客户端失败: {e}")),
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HttpResponsePayload {
     pub status: u16,
     pub body: String,
     pub error: Option<String>,
+    pub used_direct_fallback: bool,
+}
+
+async fn send_webdav_once(
+    client: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&str>,
+) -> Result<(u16, String), reqwest::Error> {
+    let mut req = client.request(method, url);
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    if let Some(b) = body {
+        req = req.body(b.to_string());
+    }
+    let res = req.send().await?;
+    let status = res.status().as_u16();
+    let text = res.text().await.unwrap_or_default();
+    Ok((status, text))
 }
 
 #[tauri::command]
 pub async fn webdav_request(
-    storage_state: State<'_, StorageState>,
     method: String,
     url: String,
     headers: HashMap<String, String>,
     body: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
 ) -> Result<HttpResponsePayload, String> {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Ok(HttpResponsePayload {
             status: 0,
             body: String::new(),
             error: Some("WebDAV 服务器地址必须以 http:// 或 https:// 开头".to_string()),
+            used_direct_fallback: false,
         });
     }
 
@@ -495,32 +687,83 @@ pub async fn webdav_request(
                 status: 0,
                 body: String::new(),
                 error: Some(format!("不支持的 HTTP 方法 {method}: {e}")),
+                used_direct_fallback: false,
             })
         }
     };
 
-    let mut req = storage_state.http_client.request(req_method, &url);
-    for (k, v) in headers {
-        req = req.header(&k, &v);
-    }
-    if let Some(b) = body {
-        req = req.body(b);
-    }
+    let mode = proxy_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("auto");
 
-    match req.send().await {
-        Ok(res) => {
-            let status = res.status().as_u16();
-            let text = res.text().await.unwrap_or_default();
-            Ok(HttpResponsePayload {
-                status,
-                body: text,
-                error: None,
+    let primary_connect = if mode == "auto" { 8 } else { 12 };
+    let primary_timeout = if mode == "auto" { 15 } else { 22 };
+
+    let client = match build_http_client(mode, proxy_url.as_deref(), primary_connect, Some(primary_timeout)) {
+        Ok(c) => c,
+        Err(e) => {
+            return Ok(HttpResponsePayload {
+                status: 0,
+                body: String::new(),
+                error: Some(e),
+                used_direct_fallback: false,
             })
         }
-        Err(e) => Ok(HttpResponsePayload {
-            status: 0,
-            body: String::new(),
-            error: Some(format!("网络请求异常: {e}")),
+    };
+
+    match send_webdav_once(&client, req_method.clone(), &url, &headers, body.as_deref()).await {
+        Ok((status, text)) => Ok(HttpResponsePayload {
+            status,
+            body: text,
+            error: None,
+            used_direct_fallback: false,
         }),
+        Err(first_err) => {
+            // In "auto" mode, if the system proxy blocked/refused/timed out the WebDAV request,
+            // transparently retry via direct connection (no_proxy).
+            if mode == "auto" {
+                if let Ok(direct_client) = build_http_client("direct", None, 10, Some(20)) {
+                    match send_webdav_once(
+                        &direct_client,
+                        req_method,
+                        &url,
+                        &headers,
+                        body.as_deref(),
+                    )
+                    .await
+                    {
+                        Ok((status, text)) => {
+                            return Ok(HttpResponsePayload {
+                                status,
+                                body: text,
+                                error: None,
+                                used_direct_fallback: true,
+                            });
+                        }
+                        Err(direct_err) => {
+                            return Ok(HttpResponsePayload {
+                                status: 0,
+                                body: String::new(),
+                                error: Some(format!(
+                                    "系统代理与直连均连接失败。\n· 代理尝试：{}\n· 直连尝试：{}",
+                                    format_reqwest_error(&first_err),
+                                    format_reqwest_error(&direct_err)
+                                )),
+                                used_direct_fallback: false,
+                            });
+                        }
+                    }
+                }
+            }
+
+            Ok(HttpResponsePayload {
+                status: 0,
+                body: String::new(),
+                error: Some(format_reqwest_error(&first_err)),
+                used_direct_fallback: false,
+            })
+        }
     }
 }

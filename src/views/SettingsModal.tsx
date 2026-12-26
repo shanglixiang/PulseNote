@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowUpCircle,
   Bell,
@@ -15,19 +15,29 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
+  Save,
   Trash2,
   X
 } from 'lucide-react';
 import {
   ACCENT_THEMES,
   AppearanceMode,
+  AppSettings,
   CLOUD_PRESETS,
   CalendarViewMode,
   CloudPreset,
   RowTintMode,
   SidebarModuleId,
+  WebDAVProxyMode,
   WeeklyTabMode
 } from '../shared/types';
+import {
+  EDITABLE_SETTINGS_KEYS,
+  SYNC_SETTINGS_KEYS,
+  hasSettingsKeysChanged,
+  sanitizeSettingsDraft
+} from '../shared/settingsDraft';
 import {
   formatBytes,
   GITHUB_RELEASES_URL,
@@ -48,11 +58,35 @@ const SIDEBAR_MODULE_META: Array<{ id: SidebarModuleId; label: string }> = [
   { id: 'achievements', label: '成就殿堂' }
 ];
 
+const WEBDAV_PROXY_OPTIONS: Array<{ value: WebDAVProxyMode; label: string; hint: string }> = [
+  {
+    value: 'auto',
+    label: '智能自动（推荐）',
+    hint: '优先跟随系统代理，若代理导致连接失败或被拦截，自动切换直连重试'
+  },
+  {
+    value: 'direct',
+    label: '强制直连（绕过代理）',
+    hint: '忽略 Windows / macOS 系统代理设置，直连坚果云等国内 WebDAV 服务'
+  },
+  {
+    value: 'system',
+    label: '仅使用系统代理',
+    hint: '严格遵循系统代理与环境变量，适合公司内网必须走代理的环境'
+  },
+  {
+    value: 'custom',
+    label: '自定义代理地址',
+    hint: '手动指定 HTTP / HTTPS / SOCKS5 代理地址，例如 http://127.0.0.1:7890'
+  }
+];
+
 export const SettingsModal: React.FC = () => {
   const {
     settings,
     updateSettings,
     switchStorageFolder,
+    applyTagGroupEdits,
     activeSection,
     setActiveSection,
     settingsOpen,
@@ -75,85 +109,233 @@ export const SettingsModal: React.FC = () => {
     isSyncing,
     syncStatusText,
     showToast,
-    allTagGroups,
-    createTagGroup,
-    renameTagGroup,
-    deleteTagGroup
+    requestConfirm,
+    confirmDialog,
+    allTagGroups
   } = useApp();
 
   const [tab, setTab] = useState<SettingsTab>(settingsInitialTab);
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [draftTagGroups, setDraftTagGroups] = useState<string[]>(allTagGroups);
+  const [pendingGroupRenames, setPendingGroupRenames] = useState<Array<{ from: string; to: string }>>([]);
+  const [pendingGroupDeletes, setPendingGroupDeletes] = useState<string[]>([]);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [justSaved, setJustSaved] = useState(false);
+
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [newGroupInput, setNewGroupInput] = useState('');
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [editingGroupName, setEditingGroupName] = useState('');
 
-  // Local drafts for free-text fields so typing doesn't flush settings.json & IPC broadcast per keystroke
-  const [webdavUrlDraft, setWebdavUrlDraft] = useState(settings.webDAVServerURL);
-  const [webdavUserDraft, setWebdavUserDraft] = useState(settings.webDAVUsername);
-  const [webdavPassDraft, setWebdavPassDraft] = useState(settings.webDAVPassword);
-  const [webdavFolderDraft, setWebdavFolderDraft] = useState(settings.webDAVRemoteFolder);
-  const [mirrorDraft, setMirrorDraft] = useState(settings.updateMirrorPrefix);
+  const wasOpenRef = useRef(false);
 
+  // Initialize local draft ONLY when modal transitions from closed -> open
   useEffect(() => {
-    if (settingsOpen) {
+    if (settingsOpen && !wasOpenRef.current) {
       setTab(settingsInitialTab);
-      setWebdavUrlDraft(settings.webDAVServerURL);
-      setWebdavUserDraft(settings.webDAVUsername);
-      setWebdavPassDraft(settings.webDAVPassword);
-      setWebdavFolderDraft(settings.webDAVRemoteFolder);
-      setMirrorDraft(settings.updateMirrorPrefix);
+      setDraft({ ...settings });
+      setDraftTagGroups([...allTagGroups]);
+      setPendingGroupRenames([]);
+      setPendingGroupDeletes([]);
+      setSaveError(null);
+      setJustSaved(false);
+      setTestResult(null);
       setEditingGroup(null);
+      setNewGroupInput('');
     }
-  }, [
-    settingsOpen,
-    settingsInitialTab,
-    settings.webDAVServerURL,
-    settings.webDAVUsername,
-    settings.webDAVPassword,
-    settings.webDAVRemoteFolder,
-    settings.updateMirrorPrefix
-  ]);
+    wasOpenRef.current = settingsOpen;
+  }, [settingsOpen, settingsInitialTab, settings, allTagGroups]);
 
-  const flushTextDrafts = useCallback(async () => {
-    const patch: Partial<typeof settings> = {};
-    if (webdavUrlDraft !== settings.webDAVServerURL) patch.webDAVServerURL = webdavUrlDraft.trim();
-    if (webdavUserDraft !== settings.webDAVUsername) patch.webDAVUsername = webdavUserDraft.trim();
-    if (webdavPassDraft !== settings.webDAVPassword) patch.webDAVPassword = webdavPassDraft;
-    if (webdavFolderDraft !== settings.webDAVRemoteFolder) {
-      patch.webDAVRemoteFolder = webdavFolderDraft.trim() || 'PulseNote';
+  const patchDraft = useCallback((patch: Partial<AppSettings>) => {
+    setDraft((prev) => ({ ...prev, ...patch }));
+    setJustSaved(false);
+    setSaveError(null);
+  }, []);
+
+  const tagGroupsDirty = useMemo(() => {
+    if (pendingGroupRenames.length > 0 || pendingGroupDeletes.length > 0) return true;
+    if (draftTagGroups.length !== allTagGroups.length) return true;
+    return draftTagGroups.some((g, idx) => g !== allTagGroups[idx]);
+  }, [draftTagGroups, allTagGroups, pendingGroupRenames, pendingGroupDeletes]);
+
+  const settingsFieldsDirty = useMemo(
+    () => hasSettingsKeysChanged(settings, draft, EDITABLE_SETTINGS_KEYS),
+    [settings, draft]
+  );
+
+  const isDirty = settingsFieldsDirty || tagGroupsDirty;
+
+  const hasUnsavedSyncChanges = useMemo(
+    () => hasSettingsKeysChanged(settings, draft, SYNC_SETTINGS_KEYS),
+    [settings, draft]
+  );
+
+  const handleResetDraft = useCallback(() => {
+    setDraft({ ...settings });
+    setDraftTagGroups([...allTagGroups]);
+    setPendingGroupRenames([]);
+    setPendingGroupDeletes([]);
+    setEditingGroup(null);
+    setSaveError(null);
+    setJustSaved(false);
+    showToast('已还原为上次保存的配置');
+  }, [settings, allTagGroups, showToast]);
+
+  const handleSaveSettings = useCallback(async (): Promise<boolean> => {
+    if (saving) return false;
+    setSaveError(null);
+
+    if (draft.webDAVProxyMode === 'custom') {
+      const proxyUrl = draft.webDAVProxyURL.trim();
+      if (!proxyUrl) {
+        setTab('sync');
+        setSaveError('选择「自定义代理地址」时，请填写代理 URL（如 http://127.0.0.1:7890）');
+        return false;
+      }
+      if (!/^(https?|socks5h?|socks4a?):\/\//i.test(proxyUrl)) {
+        setTab('sync');
+        setSaveError('代理地址必须以 http://、https:// 或 socks5:// 开头');
+        return false;
+      }
     }
-    if (mirrorDraft !== settings.updateMirrorPrefix) patch.updateMirrorPrefix = mirrorDraft.trim();
-    if (Object.keys(patch).length > 0) {
-      await updateSettings(patch);
+
+    setSaving(true);
+    try {
+      const sanitizedPatch = sanitizeSettingsDraft(draft);
+
+      // Include updated tag groups & collapsed group remapping
+      const finalGroups = [...new Set(draftTagGroups.map((g) => g.trim()).filter(Boolean))];
+      let nextCollapsed = [...(settings.collapsedTagGroups || [])];
+      for (const r of pendingGroupRenames) {
+        nextCollapsed = nextCollapsed.map((g) => (g === r.from ? r.to : g));
+      }
+      const deletedSet = new Set(pendingGroupDeletes);
+      nextCollapsed = [...new Set(nextCollapsed.filter((g) => !deletedSet.has(g)))];
+
+      const fullPatch: Partial<AppSettings> = {
+        ...sanitizedPatch,
+        tagGroups: finalGroups,
+        collapsedTagGroups: nextCollapsed
+      };
+
+      const prevFolder = (settings.customStorageFolderPath || '').trim();
+      const nextFolder = (sanitizedPatch.customStorageFolderPath || '').trim();
+      const folderChanged = prevFolder !== nextFolder;
+
+      if (folderChanged) {
+        const res = await switchStorageFolder(nextFolder, fullPatch);
+        if (!res.ok) {
+          setSaveError(res.error || '切换本地数据目录失败，请确认目录路径有效且具有写入权限');
+          return false;
+        }
+        applyTagGroupEdits({
+          renames: pendingGroupRenames,
+          deletes: pendingGroupDeletes,
+          finalGroups
+        });
+        setDraft((prev) => ({ ...prev, ...fullPatch }));
+        setPendingGroupRenames([]);
+        setPendingGroupDeletes([]);
+        setJustSaved(true);
+        if (
+          typeof activeSection === 'string' &&
+          activeSection !== 'home' &&
+          (fullPatch.hiddenSidebarModules || []).includes(activeSection)
+        ) {
+          setActiveSection('home');
+        }
+        if (res.mergedFromTarget) {
+          showToast('设置已保存，并已与目标目录中的原有数据完成双向合并');
+        } else if (nextFolder) {
+          showToast(`设置已保存，数据目录已切换至：${nextFolder}`);
+        } else {
+          showToast('设置已保存，已恢复默认本地数据目录');
+        }
+        return true;
+      }
+
+      const res = await updateSettings(fullPatch);
+      if (!res.ok) {
+        setSaveError(res.error || '保存配置失败');
+        return false;
+      }
+
+      applyTagGroupEdits({
+        renames: pendingGroupRenames,
+        deletes: pendingGroupDeletes,
+        finalGroups
+      });
+
+      setDraft((prev) => ({ ...prev, ...fullPatch }));
+      setPendingGroupRenames([]);
+      setPendingGroupDeletes([]);
+      setJustSaved(true);
+      if (
+        typeof activeSection === 'string' &&
+        activeSection !== 'home' &&
+        (fullPatch.hiddenSidebarModules || []).includes(activeSection)
+      ) {
+        setActiveSection('home');
+      }
+      showToast('偏好设置已保存');
+      return true;
+    } finally {
+      setSaving(false);
     }
-    return { ...settings, ...patch };
   }, [
-    webdavUrlDraft,
-    webdavUserDraft,
-    webdavPassDraft,
-    webdavFolderDraft,
-    mirrorDraft,
+    saving,
+    draft,
+    draftTagGroups,
+    pendingGroupRenames,
+    pendingGroupDeletes,
     settings,
-    updateSettings
+    switchStorageFolder,
+    updateSettings,
+    applyTagGroupEdits,
+    activeSection,
+    setActiveSection,
+    showToast
   ]);
 
-  const closeModal = useCallback(() => {
-    void flushTextDrafts();
+  const requestCloseModal = useCallback(async () => {
+    if (saving) return;
+    if (isDirty) {
+      const discard = await requestConfirm({
+        title: '有未保存的配置修改',
+        description: '当前偏好设置尚未保存，关闭后将丢弃未保存的更改。确认直接关闭吗？',
+        confirmLabel: '放弃更改并关闭',
+        cancelLabel: '继续编辑',
+        danger: true
+      });
+      if (!discard) return;
+    }
     setSettingsOpen(false);
-  }, [flushTextDrafts, setSettingsOpen]);
+  }, [saving, isDirty, requestConfirm, setSettingsOpen]);
 
   useEffect(() => {
     if (!settingsOpen) return;
+    const isMac = window.pulseNote?.platform === 'darwin';
     const onKeyDown = (e: KeyboardEvent) => {
+      if (confirmDialog) return;
+      const mod = isMac ? e.metaKey : e.ctrlKey;
+      if (mod && !e.altKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (isDirty && !saving) {
+          void handleSaveSettings();
+        }
+        return;
+      }
       if (e.key === 'Escape') {
         e.stopPropagation();
-        closeModal();
+        void requestCloseModal();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, closeModal]);
+  }, [settingsOpen, confirmDialog, isDirty, saving, handleSaveSettings, requestCloseModal]);
 
   if (!settingsOpen) return null;
 
@@ -161,43 +343,129 @@ export const SettingsModal: React.FC = () => {
     setTestingConn(true);
     setTestResult(null);
     try {
-      const effectiveSettings = await flushTextDrafts();
-      const res = await window.pulseNote.webdavTest(effectiveSettings);
-      setTestResult(res);
+      const sanitized = { ...draft, ...sanitizeSettingsDraft(draft) };
+      const res = await window.pulseNote.webdavTest(sanitized);
+      if (res.ok && hasUnsavedSyncChanges) {
+        setTestResult({
+          ok: true,
+          message: `${res.message}（别忘了点击右下角「保存设置」使配置生效）`
+        });
+      } else {
+        setTestResult(res);
+      }
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err)
+      });
     } finally {
       setTestingConn(false);
     }
   };
 
   const handleSyncNow = async () => {
-    await flushTextDrafts();
+    if (hasUnsavedSyncChanges) {
+      showToast('检测到存储或同步配置尚未保存，请先点击右下角「保存设置」');
+      return;
+    }
     await triggerWebDAVSync(false);
   };
 
   const handlePickCustomDataFolder = async () => {
-    const picked = await window.pulseNote.pickFolder('选择自定义本地数据目录（可选云盘同步文件夹）');
-    if (picked) {
-      await switchStorageFolder(picked);
+    try {
+      const initial = draft.customStorageFolderPath.trim() || activeDataPath || defaultDataPath;
+      const picked = await window.pulseNote.pickFolder(
+        '选择自定义本地数据目录（可选云盘同步文件夹）',
+        initial
+      );
+      if (picked) {
+        patchDraft({ customStorageFolderPath: picked });
+      }
+    } catch (err) {
+      showToast(`打开文件夹选择器失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
   const handlePickMirrorFolder = async () => {
-    const picked = await window.pulseNote.pickFolder('选择 Markdown 自动镜像导出目录');
-    if (picked) {
-      await updateSettings({ markdownMirrorFolderPath: picked, autoExportMarkdownMirror: true });
-      showToast('已启用保存时自动导出 Typora Markdown 镜像');
+    try {
+      const initial = draft.markdownMirrorFolderPath.trim() || activeDataPath || undefined;
+      const picked = await window.pulseNote.pickFolder('选择 Markdown 自动镜像导出目录', initial);
+      if (picked) {
+        patchDraft({ markdownMirrorFolderPath: picked, autoExportMarkdownMirror: true });
+      }
+    } catch (err) {
+      showToast(`打开文件夹选择器失败：${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
+  const handleAddDraftGroup = (e: React.FormEvent) => {
+    e.preventDefault();
+    const clean = newGroupInput.trim();
+    if (!clean) return;
+    if (draftTagGroups.includes(clean)) {
+      showToast(`标签组「${clean}」已存在`);
+      return;
+    }
+    setDraftTagGroups((prev) => [...prev, clean]);
+    setPendingGroupDeletes((prev) => prev.filter((g) => g !== clean));
+    setNewGroupInput('');
+    setJustSaved(false);
+  };
+
+  const handleRenameDraftGroup = (oldName: string, newName: string) => {
+    const clean = newName.trim();
+    if (!clean || clean === oldName) {
+      setEditingGroup(null);
+      return;
+    }
+    if (draftTagGroups.includes(clean)) {
+      showToast(`标签组「${clean}」已存在`);
+      return;
+    }
+    setDraftTagGroups((prev) => prev.map((g) => (g === oldName ? clean : g)));
+    setPendingGroupRenames((prev) => [...prev, { from: oldName, to: clean }]);
+    setEditingGroup(null);
+    setJustSaved(false);
+  };
+
+  const handleDeleteDraftGroup = async (groupName: string) => {
+    const ok = await requestConfirm({
+      title: `确认解散标签组「${groupName}」？`,
+      description: '解散后组内标签不会被删除，将保留在默认分组中。点击右下角「保存设置」后正式生效。',
+      confirmLabel: '确认解散',
+      danger: true
+    });
+    if (!ok) return;
+    setDraftTagGroups((prev) => prev.filter((g) => g !== groupName));
+    setPendingGroupDeletes((prev) => [...new Set([...prev, groupName])]);
+    setJustSaved(false);
+  };
+
+  const selectedProxyMeta =
+    WEBDAV_PROXY_OPTIONS.find((o) => o.value === draft.webDAVProxyMode) ?? WEBDAV_PROXY_OPTIONS[0];
+
+  const isMac = window.pulseNote?.platform === 'darwin';
+
   return (
-    <div className="modal-backdrop" onClick={closeModal}>
+    <div className="modal-backdrop" onClick={() => void requestCloseModal()}>
       <div className="modal-window" onClick={(e) => e.stopPropagation()}>
         <div className="modal-header">
-          <strong style={{ fontSize: 15 }}>轻笺 PulseNote · 偏好设置</strong>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <strong style={{ fontSize: 15 }}>轻笺 PulseNote · 偏好设置</strong>
+            {isDirty && (
+              <span
+                className="badge"
+                style={{ background: 'rgba(245, 158, 11, 0.16)', color: '#f59e0b' }}
+              >
+                未保存
+              </span>
+            )}
+          </div>
           <button
             type="button"
             className="btn btn-ghost btn-icon"
-            onClick={closeModal}
+            onClick={() => void requestCloseModal()}
+            aria-label="关闭设置"
           >
             <X size={16} />
           </button>
@@ -235,6 +503,21 @@ export const SettingsModal: React.FC = () => {
           </nav>
 
           <div className="modal-pane">
+            {saveError && (
+              <div
+                style={{
+                  fontSize: 12.5,
+                  padding: '9px 12px',
+                  borderRadius: 9,
+                  background: 'rgba(239, 68, 68, 0.14)',
+                  border: '1px solid rgba(239, 68, 68, 0.35)',
+                  color: '#ef4444'
+                }}
+              >
+                {saveError}
+              </div>
+            )}
+
             {/* REMINDERS TAB */}
             {tab === 'reminders' && (
               <>
@@ -248,10 +531,10 @@ export const SettingsModal: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      className={`switch${settings.dailyMorningReminderEnabled ? ' on' : ''}`}
+                      className={`switch${draft.dailyMorningReminderEnabled ? ' on' : ''}`}
                       onClick={() =>
-                        void updateSettings({
-                          dailyMorningReminderEnabled: !settings.dailyMorningReminderEnabled
+                        patchDraft({
+                          dailyMorningReminderEnabled: !draft.dailyMorningReminderEnabled
                         })
                       }
                     >
@@ -262,10 +545,10 @@ export const SettingsModal: React.FC = () => {
                   <div className="switch-row">
                     <span style={{ fontSize: 13 }}>早间提醒时间</span>
                     <TimePicker
-                      hour={settings.dailyReminderHour}
-                      minute={settings.dailyReminderMinute}
+                      hour={draft.dailyReminderHour}
+                      minute={draft.dailyReminderMinute}
                       onChange={(h, m) =>
-                        void updateSettings({ dailyReminderHour: h, dailyReminderMinute: m })
+                        patchDraft({ dailyReminderHour: h, dailyReminderMinute: m })
                       }
                     />
                   </div>
@@ -274,11 +557,11 @@ export const SettingsModal: React.FC = () => {
                     <span style={{ fontSize: 13 }}>早间简报自动包含「昨日未完成」事项</span>
                     <button
                       type="button"
-                      className={`switch${settings.dailyReminderIncludeYesterdayUnfinished ? ' on' : ''}`}
+                      className={`switch${draft.dailyReminderIncludeYesterdayUnfinished ? ' on' : ''}`}
                       onClick={() =>
-                        void updateSettings({
+                        patchDraft({
                           dailyReminderIncludeYesterdayUnfinished:
-                            !settings.dailyReminderIncludeYesterdayUnfinished
+                            !draft.dailyReminderIncludeYesterdayUnfinished
                         })
                       }
                     >
@@ -290,10 +573,10 @@ export const SettingsModal: React.FC = () => {
                     <span style={{ fontSize: 13 }}>早间简报弹出置顶桌面强提醒浮窗</span>
                     <button
                       type="button"
-                      className={`switch${settings.dailyReminderUseStrongAlert ? ' on' : ''}`}
+                      className={`switch${draft.dailyReminderUseStrongAlert ? ' on' : ''}`}
                       onClick={() =>
-                        void updateSettings({
-                          dailyReminderUseStrongAlert: !settings.dailyReminderUseStrongAlert
+                        patchDraft({
+                          dailyReminderUseStrongAlert: !draft.dailyReminderUseStrongAlert
                         })
                       }
                     >
@@ -316,10 +599,10 @@ export const SettingsModal: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      className={`switch${settings.weeklySummaryReminderEnabled ? ' on' : ''}`}
+                      className={`switch${draft.weeklySummaryReminderEnabled ? ' on' : ''}`}
                       onClick={() =>
-                        void updateSettings({
-                          weeklySummaryReminderEnabled: !settings.weeklySummaryReminderEnabled
+                        patchDraft({
+                          weeklySummaryReminderEnabled: !draft.weeklySummaryReminderEnabled
                         })
                       }
                     >
@@ -333,9 +616,9 @@ export const SettingsModal: React.FC = () => {
                       <select
                         className="select"
                         style={{ width: 96 }}
-                        value={settings.weeklySummaryWeekday}
+                        value={draft.weeklySummaryWeekday}
                         onChange={(e) =>
-                          void updateSettings({ weeklySummaryWeekday: Number(e.target.value) })
+                          patchDraft({ weeklySummaryWeekday: Number(e.target.value) })
                         }
                       >
                         <option value={2}>每周一</option>
@@ -347,10 +630,10 @@ export const SettingsModal: React.FC = () => {
                         <option value={1}>每周日</option>
                       </select>
                       <TimePicker
-                        hour={settings.weeklySummaryHour}
-                        minute={settings.weeklySummaryMinute}
+                        hour={draft.weeklySummaryHour}
+                        minute={draft.weeklySummaryMinute}
                         onChange={(h, m) =>
-                          void updateSettings({ weeklySummaryHour: h, weeklySummaryMinute: m })
+                          patchDraft({ weeklySummaryHour: h, weeklySummaryMinute: m })
                         }
                       />
                     </div>
@@ -360,9 +643,9 @@ export const SettingsModal: React.FC = () => {
                     <span style={{ fontSize: 13 }}>提醒触发时播放提示音</span>
                     <button
                       type="button"
-                      className={`switch${settings.playSoundOnReminder ? ' on' : ''}`}
+                      className={`switch${draft.playSoundOnReminder ? ' on' : ''}`}
                       onClick={() =>
-                        void updateSettings({ playSoundOnReminder: !settings.playSoundOnReminder })
+                        patchDraft({ playSoundOnReminder: !draft.playSoundOnReminder })
                       }
                     >
                       <span className="switch-knob" />
@@ -390,24 +673,24 @@ export const SettingsModal: React.FC = () => {
                         ['day', '日视图']
                       ] as Array<[CalendarViewMode, string]>
                     ).map(([id, label]) => {
-                      const enabled = settings.enabledCalendarViews.includes(id);
+                      const enabled = draft.enabledCalendarViews.includes(id);
                       return (
                         <button
                           key={id}
                           type="button"
                           className={`btn btn-sm${enabled ? ' btn-primary' : ''}`}
                           onClick={() => {
-                            if (enabled && settings.enabledCalendarViews.length <= 1) {
+                            if (enabled && draft.enabledCalendarViews.length <= 1) {
                               showToast('至少保留一个日历视图');
                               return;
                             }
                             const next = (['month', 'week', 'day'] as CalendarViewMode[]).filter(
-                              (v) => (v === id ? !enabled : settings.enabledCalendarViews.includes(v))
+                              (v) => (v === id ? !enabled : draft.enabledCalendarViews.includes(v))
                             );
-                            const nextDef = next.includes(settings.defaultCalendarView)
-                              ? settings.defaultCalendarView
+                            const nextDef = next.includes(draft.defaultCalendarView)
+                              ? draft.defaultCalendarView
                               : next[0];
-                            void updateSettings({
+                            patchDraft({
                               enabledCalendarViews: next,
                               defaultCalendarView: nextDef
                             });
@@ -436,21 +719,21 @@ export const SettingsModal: React.FC = () => {
                         ['split', '双栏视图']
                       ] as Array<[WeeklyTabMode, string]>
                     ).map(([id, label]) => {
-                      const enabled = settings.enabledWeeklyTabs.includes(id);
+                      const enabled = draft.enabledWeeklyTabs.includes(id);
                       return (
                         <button
                           key={id}
                           type="button"
                           className={`btn btn-sm${enabled ? ' btn-primary' : ''}`}
                           onClick={() => {
-                            if (enabled && settings.enabledWeeklyTabs.length <= 1) {
+                            if (enabled && draft.enabledWeeklyTabs.length <= 1) {
                               showToast('至少保留一个周看板视图');
                               return;
                             }
                             const next = (['todos', 'summary', 'split'] as WeeklyTabMode[]).filter(
-                              (v) => (v === id ? !enabled : settings.enabledWeeklyTabs.includes(v))
+                              (v) => (v === id ? !enabled : draft.enabledWeeklyTabs.includes(v))
                             );
-                            void updateSettings({ enabledWeeklyTabs: next });
+                            patchDraft({ enabledWeeklyTabs: next });
                           }}
                         >
                           {enabled ? '✓ ' : ''}
@@ -470,7 +753,7 @@ export const SettingsModal: React.FC = () => {
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     {SIDEBAR_MODULE_META.map((m) => {
-                      const visible = !settings.hiddenSidebarModules.includes(m.id);
+                      const visible = !draft.hiddenSidebarModules.includes(m.id);
                       return (
                         <button
                           key={m.id}
@@ -478,12 +761,9 @@ export const SettingsModal: React.FC = () => {
                           className={`btn btn-sm${visible ? ' btn-primary' : ''}`}
                           onClick={() => {
                             const nextHidden = visible
-                              ? [...settings.hiddenSidebarModules, m.id]
-                              : settings.hiddenSidebarModules.filter((x) => x !== m.id);
-                            void updateSettings({ hiddenSidebarModules: nextHidden });
-                            if (visible && activeSection === m.id) {
-                              setActiveSection('home');
-                            }
+                              ? [...draft.hiddenSidebarModules, m.id]
+                              : draft.hiddenSidebarModules.filter((x) => x !== m.id);
+                            patchDraft({ hiddenSidebarModules: nextHidden });
                           }}
                         >
                           {visible ? '✓ ' : ''}
@@ -498,18 +778,10 @@ export const SettingsModal: React.FC = () => {
                   <div>
                     <strong>标签组管理</strong>
                     <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                      将大量标签归入分组，在侧边栏支持折叠与关键字即时搜索
+                      将大量标签归入分组，在侧边栏支持折叠与关键字即时搜索（修改后点击右下角保存）
                     </div>
                   </div>
-                  <form
-                    style={{ display: 'flex', gap: 8 }}
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      if (!newGroupInput.trim()) return;
-                      createTagGroup(newGroupInput.trim());
-                      setNewGroupInput('');
-                    }}
-                  >
+                  <form style={{ display: 'flex', gap: 8 }} onSubmit={handleAddDraftGroup}>
                     <input
                       className="input"
                       value={newGroupInput}
@@ -521,15 +793,14 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </form>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 7 }}>
-                    {allTagGroups.map((g) =>
+                    {draftTagGroups.map((g) =>
                       editingGroup === g ? (
                         <form
                           key={g}
                           style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
                           onSubmit={(e) => {
                             e.preventDefault();
-                            renameTagGroup(g, editingGroupName);
-                            setEditingGroup(null);
+                            handleRenameDraftGroup(g, editingGroupName);
                           }}
                         >
                           <input
@@ -545,7 +816,7 @@ export const SettingsModal: React.FC = () => {
                               }
                             }}
                           />
-                          <button type="submit" className="btn btn-primary btn-icon" style={{ width: 24, height: 24 }} title="保存">
+                          <button type="submit" className="btn btn-primary btn-icon" style={{ width: 24, height: 24 }} title="确认">
                             <Check size={12} />
                           </button>
                           <button
@@ -585,7 +856,7 @@ export const SettingsModal: React.FC = () => {
                           </button>
                           <button
                             type="button"
-                            onClick={() => deleteTagGroup(g)}
+                            onClick={() => void handleDeleteDraftGroup(g)}
                             title="解散分组（保留标签）"
                             style={{ color: '#ef4444', display: 'inline-flex' }}
                           >
@@ -603,35 +874,49 @@ export const SettingsModal: React.FC = () => {
             {tab === 'sync' && (
               <>
                 <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <strong>本地数据目录</strong>
-                  <div
-                    style={{
-                      fontSize: 12,
-                      color: 'var(--text-secondary)',
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      background: 'var(--bg-input)',
-                      wordBreak: 'break-all'
-                    }}
-                  >
-                    {activeDataPath}
+                  <div>
+                    <strong>本地数据目录</strong>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                      支持选择文件夹或直接输入/粘贴路径（如 <code>D:\PulseNoteData</code>），点击「保存设置」后校验写入权限并自动迁移合并数据
+                    </div>
                   </div>
+
+                  <div className="field-group">
+                    <span className="field-label">
+                      <span>自定义数据目录（留空则使用默认路径）</span>
+                      <span style={{ fontWeight: 400 }}>当前生效：{activeDataPath}</span>
+                    </span>
+                    <div style={{ display: 'flex', gap: 8 }}>
+                      <input
+                        className="input"
+                        value={draft.customStorageFolderPath}
+                        onChange={(e) => patchDraft({ customStorageFolderPath: e.target.value })}
+                        placeholder={`默认：${defaultDataPath}`}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ height: 34 }}
+                        onClick={() => void handlePickCustomDataFolder()}
+                      >
+                        <FolderOpen size={13} /> 浏览目录
+                      </button>
+                    </div>
+                  </div>
+
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       className="btn btn-sm"
                       onClick={() => void window.pulseNote.revealDataFolder()}
                     >
-                      <FolderOpen size={13} /> 打开数据目录
+                      <FolderOpen size={13} /> 打开当前数据目录
                     </button>
-                    <button type="button" className="btn btn-sm" onClick={handlePickCustomDataFolder}>
-                      更改存储目录
-                    </button>
-                    {settings.customStorageFolderPath && (
+                    {draft.customStorageFolderPath.trim() && (
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm"
-                        onClick={() => void switchStorageFolder('')}
+                        onClick={() => patchDraft({ customStorageFolderPath: '' })}
                       >
                         恢复默认（{defaultDataPath.split(/[\\/]/).slice(-2).join('/')}）
                       </button>
@@ -649,8 +934,8 @@ export const SettingsModal: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      className={`switch${settings.webDAVEnabled ? ' on' : ''}`}
-                      onClick={() => void updateSettings({ webDAVEnabled: !settings.webDAVEnabled })}
+                      className={`switch${draft.webDAVEnabled ? ' on' : ''}`}
+                      onClick={() => patchDraft({ webDAVEnabled: !draft.webDAVEnabled })}
                     >
                       <span className="switch-knob" />
                     </button>
@@ -660,15 +945,13 @@ export const SettingsModal: React.FC = () => {
                     <span className="field-label">云盘预设</span>
                     <select
                       className="select"
-                      value={settings.cloudPreset}
+                      value={draft.cloudPreset}
                       onChange={(e) => {
                         const preset = e.target.value as CloudPreset;
                         const def = CLOUD_PRESETS.find((c) => c.id === preset);
-                        const nextUrl = def ? def.defaultURL : webdavUrlDraft;
-                        setWebdavUrlDraft(nextUrl);
-                        void updateSettings({
+                        patchDraft({
                           cloudPreset: preset,
-                          webDAVServerURL: nextUrl
+                          webDAVServerURL: def ? def.defaultURL : draft.webDAVServerURL
                         });
                       }}
                     >
@@ -684,9 +967,8 @@ export const SettingsModal: React.FC = () => {
                     <span className="field-label">服务器地址</span>
                     <input
                       className="input"
-                      value={webdavUrlDraft}
-                      onChange={(e) => setWebdavUrlDraft(e.target.value)}
-                      onBlur={() => void flushTextDrafts()}
+                      value={draft.webDAVServerURL}
+                      onChange={(e) => patchDraft({ webDAVServerURL: e.target.value })}
                       placeholder="https://dav.jianguoyun.com/dav/"
                     />
                   </div>
@@ -696,9 +978,8 @@ export const SettingsModal: React.FC = () => {
                       <span className="field-label">账号（邮箱）</span>
                       <input
                         className="input"
-                        value={webdavUserDraft}
-                        onChange={(e) => setWebdavUserDraft(e.target.value)}
-                        onBlur={() => void flushTextDrafts()}
+                        value={draft.webDAVUsername}
+                        onChange={(e) => patchDraft({ webDAVUsername: e.target.value })}
                         placeholder="your@email.com"
                       />
                     </div>
@@ -707,9 +988,8 @@ export const SettingsModal: React.FC = () => {
                       <input
                         type="password"
                         className="input"
-                        value={webdavPassDraft}
-                        onChange={(e) => setWebdavPassDraft(e.target.value)}
-                        onBlur={() => void flushTextDrafts()}
+                        value={draft.webDAVPassword}
+                        onChange={(e) => patchDraft({ webDAVPassword: e.target.value })}
                         placeholder="坚果云第三方应用密码"
                       />
                     </div>
@@ -720,9 +1000,8 @@ export const SettingsModal: React.FC = () => {
                       <span className="field-label">云端目录名</span>
                       <input
                         className="input"
-                        value={webdavFolderDraft}
-                        onChange={(e) => setWebdavFolderDraft(e.target.value)}
-                        onBlur={() => void flushTextDrafts()}
+                        value={draft.webDAVRemoteFolder}
+                        onChange={(e) => patchDraft({ webDAVRemoteFolder: e.target.value })}
                       />
                     </div>
                     <div className="field-group">
@@ -732,26 +1011,60 @@ export const SettingsModal: React.FC = () => {
                         min={0}
                         max={120}
                         className="input"
-                        value={settings.webDAVAutoSyncMinutes}
+                        value={draft.webDAVAutoSyncMinutes}
                         onChange={(e) => {
                           const num = Number(e.target.value);
                           const clamped = Number.isFinite(num)
                             ? Math.min(120, Math.max(0, Math.round(num)))
                             : 0;
-                          void updateSettings({ webDAVAutoSyncMinutes: clamped });
+                          patchDraft({ webDAVAutoSyncMinutes: clamped });
                         }}
                       />
                     </div>
                   </div>
 
-                  <div style={{ display: 'flex', gap: 8 }}>
+                  {/* Network Proxy Strategy for Windows / macOS WebDAV */}
+                  <div style={{ display: 'grid', gridTemplateColumns: draft.webDAVProxyMode === 'custom' ? '1fr 1fr' : '1fr', gap: 8 }}>
+                    <div className="field-group">
+                      <span className="field-label">网络与代理策略</span>
+                      <select
+                        className="select"
+                        value={draft.webDAVProxyMode}
+                        onChange={(e) =>
+                          patchDraft({ webDAVProxyMode: e.target.value as WebDAVProxyMode })
+                        }
+                      >
+                        {WEBDAV_PROXY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {draft.webDAVProxyMode === 'custom' && (
+                      <div className="field-group">
+                        <span className="field-label">自定义代理地址</span>
+                        <input
+                          className="input"
+                          value={draft.webDAVProxyURL}
+                          onChange={(e) => patchDraft({ webDAVProxyURL: e.target.value })}
+                          placeholder="http://127.0.0.1:7890 或 socks5://127.0.0.1:10808"
+                        />
+                      </div>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: -4 }}>
+                    {selectedProxyMeta.hint}
+                  </div>
+
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                     <button
                       type="button"
                       className="btn btn-sm"
                       disabled={testingConn}
                       onClick={() => void handleTestWebDAV()}
                     >
-                      {testingConn ? '正在测试...' : '测试连接'}
+                      {testingConn ? '正在测试...' : '测试当前配置连接'}
                     </button>
                     <button
                       type="button"
@@ -772,7 +1085,8 @@ export const SettingsModal: React.FC = () => {
                         background: testResult.ok
                           ? 'rgba(16,185,129,0.14)'
                           : 'rgba(239,68,68,0.14)',
-                        color: testResult.ok ? '#10b981' : '#ef4444'
+                        color: testResult.ok ? '#10b981' : '#ef4444',
+                        lineHeight: 1.55
                       }}
                     >
                       {testResult.message}
@@ -816,19 +1130,19 @@ export const SettingsModal: React.FC = () => {
                     <div>
                       <div style={{ fontSize: 13 }}>保存时自动同步导出 Markdown 镜像</div>
                       <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
-                        {settings.markdownMirrorFolderPath || '尚未选择镜像输出目录'}
+                        {draft.markdownMirrorFolderPath || '尚未选择镜像输出目录'}
                       </div>
                     </div>
                     <button
                       type="button"
-                      className={`switch${settings.autoExportMarkdownMirror ? ' on' : ''}`}
+                      className={`switch${draft.autoExportMarkdownMirror ? ' on' : ''}`}
                       onClick={() => {
-                        if (!settings.autoExportMarkdownMirror && !settings.markdownMirrorFolderPath) {
+                        if (!draft.autoExportMarkdownMirror && !draft.markdownMirrorFolderPath) {
                           void handlePickMirrorFolder();
                           return;
                         }
-                        void updateSettings({
-                          autoExportMarkdownMirror: !settings.autoExportMarkdownMirror
+                        patchDraft({
+                          autoExportMarkdownMirror: !draft.autoExportMarkdownMirror
                         });
                       }}
                     >
@@ -836,7 +1150,7 @@ export const SettingsModal: React.FC = () => {
                     </button>
                   </div>
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <button type="button" className="btn btn-sm" onClick={handlePickMirrorFolder}>
+                    <button type="button" className="btn btn-sm" onClick={() => void handlePickMirrorFolder()}>
                       选择镜像目录
                     </button>
                     <button
@@ -870,8 +1184,8 @@ export const SettingsModal: React.FC = () => {
                       <button
                         key={mode}
                         type="button"
-                        className={`segmented-btn${settings.todoRowTintMode === mode ? ' active' : ''}`}
-                        onClick={() => void updateSettings({ todoRowTintMode: mode })}
+                        className={`segmented-btn${draft.todoRowTintMode === mode ? ' active' : ''}`}
+                        onClick={() => patchDraft({ todoRowTintMode: mode })}
                       >
                         {label}
                       </button>
@@ -892,8 +1206,8 @@ export const SettingsModal: React.FC = () => {
                       <button
                         key={mode}
                         type="button"
-                        className={`segmented-btn${settings.appearanceMode === mode ? ' active' : ''}`}
-                        onClick={() => void updateSettings({ appearanceMode: mode })}
+                        className={`segmented-btn${draft.appearanceMode === mode ? ' active' : ''}`}
+                        onClick={() => patchDraft({ appearanceMode: mode })}
                       >
                         {label}
                       </button>
@@ -905,7 +1219,7 @@ export const SettingsModal: React.FC = () => {
                   <span className="field-label">主题强调色</span>
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                     {ACCENT_THEMES.map((t) => {
-                      const active = settings.accentTheme === t.id;
+                      const active = draft.accentTheme === t.id;
                       return (
                         <button
                           key={t.id}
@@ -915,7 +1229,7 @@ export const SettingsModal: React.FC = () => {
                             borderColor: active ? t.colorHex : 'var(--border)',
                             background: active ? `${t.colorHex}20` : 'var(--bg-input)'
                           }}
-                          onClick={() => void updateSettings({ accentTheme: t.id })}
+                          onClick={() => patchDraft({ accentTheme: t.id })}
                         >
                           <span className="tag-dot" style={{ background: t.colorHex }} />
                           {t.title}
@@ -934,8 +1248,8 @@ export const SettingsModal: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    className={`switch${settings.launchAtLogin ? ' on' : ''}`}
-                    onClick={() => void updateSettings({ launchAtLogin: !settings.launchAtLogin })}
+                    className={`switch${draft.launchAtLogin ? ' on' : ''}`}
+                    onClick={() => patchDraft({ launchAtLogin: !draft.launchAtLogin })}
                   >
                     <span className="switch-knob" />
                   </button>
@@ -950,10 +1264,8 @@ export const SettingsModal: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    className={`switch${settings.showMenuBarCount ? ' on' : ''}`}
-                    onClick={() =>
-                      void updateSettings({ showMenuBarCount: !settings.showMenuBarCount })
-                    }
+                    className={`switch${draft.showMenuBarCount ? ' on' : ''}`}
+                    onClick={() => patchDraft({ showMenuBarCount: !draft.showMenuBarCount })}
                   >
                     <span className="switch-knob" />
                   </button>
@@ -968,10 +1280,10 @@ export const SettingsModal: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    className={`switch${settings.showHomeAchievementStrip ? ' on' : ''}`}
+                    className={`switch${draft.showHomeAchievementStrip ? ' on' : ''}`}
                     onClick={() =>
-                      void updateSettings({
-                        showHomeAchievementStrip: !settings.showHomeAchievementStrip
+                      patchDraft({
+                        showHomeAchievementStrip: !draft.showHomeAchievementStrip
                       })
                     }
                   >
@@ -988,10 +1300,10 @@ export const SettingsModal: React.FC = () => {
                   </div>
                   <button
                     type="button"
-                    className={`switch${settings.achievementToastsEnabled ? ' on' : ''}`}
+                    className={`switch${draft.achievementToastsEnabled ? ' on' : ''}`}
                     onClick={() =>
-                      void updateSettings({
-                        achievementToastsEnabled: !settings.achievementToastsEnabled
+                      patchDraft({
+                        achievementToastsEnabled: !draft.achievementToastsEnabled
                       })
                     }
                   >
@@ -1223,10 +1535,8 @@ export const SettingsModal: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      className={`switch${settings.autoCheckUpdates ? ' on' : ''}`}
-                      onClick={() =>
-                        void updateSettings({ autoCheckUpdates: !settings.autoCheckUpdates })
-                      }
+                      className={`switch${draft.autoCheckUpdates ? ' on' : ''}`}
+                      onClick={() => patchDraft({ autoCheckUpdates: !draft.autoCheckUpdates })}
                     >
                       <span className="switch-knob" />
                     </button>
@@ -1236,9 +1546,8 @@ export const SettingsModal: React.FC = () => {
                     <span className="field-label">GitHub 安装包下载加速镜像前缀（可选）</span>
                     <input
                       className="input"
-                      value={mirrorDraft}
-                      onChange={(e) => setMirrorDraft(e.target.value)}
-                      onBlur={() => void flushTextDrafts()}
+                      value={draft.updateMirrorPrefix}
+                      onChange={(e) => patchDraft({ updateMirrorPrefix: e.target.value })}
                       placeholder="留空则直连 GitHub；如国内下载慢可填镜像前缀，例如 https://gh-proxy.com/"
                     />
                   </div>
@@ -1261,6 +1570,58 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </>
             )}
+          </div>
+        </div>
+
+        {/* Sticky Footer with Explicit Save Controls */}
+        <div className="modal-footer">
+          <div
+            className={`modal-footer-status${
+              isDirty ? ' dirty' : justSaved ? ' saved' : ''
+            }`}
+          >
+            {isDirty ? (
+              <>
+                <span className="tag-dot" style={{ background: '#f59e0b' }} />
+                <span>有未保存的配置修改（{isMac ? '⌘S' : 'Ctrl+S'} 快捷保存）</span>
+              </>
+            ) : justSaved ? (
+              <>
+                <CheckCircle2 size={14} />
+                <span>配置已保存并生效</span>
+              </>
+            ) : (
+              <span>所有配置均已保存</span>
+            )}
+          </div>
+
+          <div className="modal-footer-actions">
+            {isDirty && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={saving}
+                onClick={handleResetDraft}
+              >
+                <RotateCcw size={13} /> 重置修改
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={saving}
+              onClick={() => void requestCloseModal()}
+            >
+              {isDirty ? '取消' : '关闭'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={!isDirty || saving}
+              onClick={() => void handleSaveSettings()}
+            >
+              <Save size={13} /> {saving ? '正在保存...' : '保存设置'}
+            </button>
           </div>
         </div>
       </div>

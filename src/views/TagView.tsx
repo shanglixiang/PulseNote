@@ -25,6 +25,7 @@ export const TagView: React.FC<{ tagName: string }> = ({ tagName }) => {
     updateTagColor,
     updateTagGroup,
     deleteTag,
+    requestConfirm,
     openNote
   } = useApp();
 
@@ -94,7 +95,19 @@ export const TagView: React.FC<{ tagName: string }> = ({ tagName }) => {
           <button
             type="button"
             className="btn btn-danger btn-sm"
-            onClick={() => deleteTag(tagName)}
+            onClick={async () => {
+              const affectedCount = taggedTodos.length + taggedNotes.length;
+              const ok = await requestConfirm({
+                title: `确认删除标签 #${tagName}？`,
+                description:
+                  affectedCount > 0
+                    ? `将移除该标签并从 ${taggedTodos.length} 条待办、${taggedNotes.length} 篇笔记中取消关联（待办和笔记本身不会被删除）。`
+                    : '删除后该标签将从侧边栏移除。',
+                confirmLabel: '确认删除',
+                danger: true
+              });
+              if (ok) deleteTag(tagName);
+            }}
           >
             <Trash2 size={13} /> 删除标签
           </button>

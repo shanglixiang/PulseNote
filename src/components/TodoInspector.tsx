@@ -23,6 +23,7 @@ export const TodoInspector: React.FC = () => {
     toggleTodoCompletion,
     updateTodo,
     deleteTodo,
+    requestConfirm,
     addTodo,
     setDueDatePreReminder,
     previewTodoAlert,
@@ -524,7 +525,15 @@ export const TodoInspector: React.FC = () => {
           type="button"
           className="btn btn-danger"
           style={{ marginTop: 8 }}
-          onClick={() => deleteTodo(item.id)}
+          onClick={async () => {
+            const ok = await requestConfirm({
+              title: '确认删除该待办？',
+              description: `「${item.title}」将被移入回收站，可随时在回收站恢复。`,
+              confirmLabel: '移入回收站',
+              danger: true
+            });
+            if (ok) deleteTodo(item.id);
+          }}
         >
           <Trash2 size={14} /> 删除该待办
         </button>

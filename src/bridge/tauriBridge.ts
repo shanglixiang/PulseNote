@@ -157,6 +157,7 @@ interface HttpResponsePayload {
   status: number;
   body: string;
   error?: string | null;
+  usedDirectFallback?: boolean;
 }
 
 function buildWebDAVPaths(settings: AppSettings): {
@@ -200,13 +201,16 @@ async function webdavFetch(
   method: string,
   url: string,
   headers: Record<string, string>,
+  settings: AppSettings,
   body?: string
 ): Promise<HttpResponsePayload> {
   const res = await invoke<HttpResponsePayload>('webdav_request', {
     method,
     url,
     headers,
-    body: body ?? null
+    body: body ?? null,
+    proxyMode: settings.webDAVProxyMode || 'auto',
+    proxyUrl: settings.webDAVProxyURL?.trim() || null
   });
   if (res.error) {
     throw new Error(res.error);
@@ -217,15 +221,19 @@ async function webdavFetch(
 async function ensureRemoteWebDAVFolder(
   baseUrl: string,
   folderSegments: string[],
-  headers: Record<string, string>
-): Promise<void> {
+  headers: Record<string, string>,
+  settings: AppSettings
+): Promise<boolean> {
+  let usedDirectFallback = false;
   let current = baseUrl;
   for (const seg of folderSegments) {
     current += `${encodeURIComponent(seg)}/`;
-    const check = await webdavFetch('PROPFIND', current, { ...headers, Depth: '0' });
+    const check = await webdavFetch('PROPFIND', current, { ...headers, Depth: '0' }, settings);
+    if (check.usedDirectFallback) usedDirectFallback = true;
     if ([200, 204, 207].includes(check.status)) continue;
     if (check.status === 404 || check.status === 409) {
-      const mk = await webdavFetch('MKCOL', current, headers);
+      const mk = await webdavFetch('MKCOL', current, headers, settings);
+      if (mk.usedDirectFallback) usedDirectFallback = true;
       if (![200, 201, 204, 405].includes(mk.status)) {
         throw new Error(`创建远端目录失败：${friendlyHttpError(mk.status, current)}`);
       }
@@ -233,6 +241,7 @@ async function ensureRemoteWebDAVFolder(
       throw new Error(friendlyHttpError(check.status, current));
     }
   }
+  return usedDirectFallback;
 }
 
 export function installTauriBridge(): void {
@@ -308,16 +317,16 @@ export function installTauriBridge(): void {
 
     async saveSettings(settings) {
       try {
-        cachedSettings = settings;
         const activeDataPath = await invoke<string>('save_settings_json', {
           settings,
-          customFolder: settings.customStorageFolderPath || null
+          customFolder: settings.customStorageFolderPath?.trim() || null
         });
+        cachedSettings = settings;
         return { ok: true, activeDataPath };
       } catch (err) {
         return {
           ok: false,
-          activeDataPath: settings.customStorageFolderPath || '',
+          activeDataPath: '',
           error: err instanceof Error ? err.message : String(err)
         };
       }
@@ -329,7 +338,11 @@ export function installTauriBridge(): void {
       });
     },
 
-    pickFolder: (title) => invoke<string | null>('pick_folder', { title: title ?? null }),
+    pickFolder: (title, initialDir) =>
+      invoke<string | null>('pick_folder', {
+        title: title ?? null,
+        initialDir: initialDir ?? null
+      }),
 
     pickFiles: (options) =>
       invoke<string[]>('pick_files', {
@@ -423,22 +436,24 @@ export function installTauriBridge(): void {
 
     async webdavTest(settings) {
       try {
-        if (!settings.webDAVUsername.trim() || !settings.webDAVPassword.trim()) {
+        const user = settings.webDAVUsername.trim();
+        const pass = settings.webDAVPassword.trim();
+        if (!user || !pass) {
           return { ok: false, message: '请先填写 WebDAV 用户名和应用密码' };
         }
         const { baseUrl, folderSegments, folderUrl } = buildWebDAVPaths(settings);
         const headers = {
-          Authorization: `Basic ${encodeBase64Utf8(
-            `${settings.webDAVUsername.trim()}:${settings.webDAVPassword}`
-          )}`,
-          'User-Agent': 'PulseNote-Desktop/1.0'
+          Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
+          'User-Agent': 'PulseNote-Desktop/1.3'
         };
-        const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' });
+        const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' }, settings);
         if (![200, 204, 207].includes(res.status)) {
           return { ok: false, message: friendlyHttpError(res.status, baseUrl) };
         }
-        await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers);
-        return { ok: true, message: `连接成功！远端目录已就绪：${folderUrl}` };
+        const folderFallback = await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers, settings);
+        const fallbackHint =
+          res.usedDirectFallback || folderFallback ? '（已自动绕过系统代理直连）' : '';
+        return { ok: true, message: `连接成功！远端目录已就绪：${folderUrl}${fallbackHint}` };
       } catch (err) {
         return {
           ok: false,
@@ -449,19 +464,19 @@ export function installTauriBridge(): void {
 
     async webdavSync({ snapshot: localSnapshot, settings }) {
       try {
-        if (!settings.webDAVUsername.trim() || !settings.webDAVPassword.trim()) {
+        const user = settings.webDAVUsername.trim();
+        const pass = settings.webDAVPassword.trim();
+        if (!user || !pass) {
           return { ok: false, message: '请先配置 WebDAV 账号与应用密码' };
         }
         const { baseUrl, folderSegments, fileUrl } = buildWebDAVPaths(settings);
         const headers = {
-          Authorization: `Basic ${encodeBase64Utf8(
-            `${settings.webDAVUsername.trim()}:${settings.webDAVPassword}`
-          )}`,
-          'User-Agent': 'PulseNote-Desktop/1.0'
+          Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
+          'User-Agent': 'PulseNote-Desktop/1.3'
         };
-        await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers);
+        await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers, settings);
 
-        const getRes = await webdavFetch('GET', fileUrl, headers);
+        const getRes = await webdavFetch('GET', fileUrl, headers, settings);
         let merged = localSnapshot;
         if (getRes.status === 200 && getRes.body.trim()) {
           const parsed = normalizeWorkspaceSnapshot(JSON.parse(getRes.body));
@@ -476,6 +491,7 @@ export function installTauriBridge(): void {
           'PUT',
           fileUrl,
           { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
+          settings,
           JSON.stringify(merged, null, 2)
         );
         if (![200, 201, 204].includes(putRes.status)) {

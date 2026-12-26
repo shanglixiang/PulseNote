@@ -58,6 +58,7 @@ import {
 import { generateWeeklySummary } from '../shared/summary';
 import { AlertAction } from '../shared/ipc';
 import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
+import { ConfirmDialogOptions } from '../components/ConfirmDialog';
 
 export type SettingsTabId = 'reminders' | 'views' | 'sync' | 'typora' | 'appearance' | 'about';
 
@@ -130,6 +131,9 @@ interface AppContextValue {
   toastMessage: string | null;
   toastAction: ToastAction | null;
   showToast: (msg: string, action?: ToastAction) => void;
+  confirmDialog: ConfirmDialogOptions | null;
+  requestConfirm: (options: ConfirmDialogOptions) => Promise<boolean>;
+  resolveConfirm: (confirmed: boolean) => void;
   syncStatusText: string;
   isSyncing: boolean;
 
@@ -192,8 +196,16 @@ interface AppContextValue {
   deleteTagGroup: (groupName: string) => void;
   toggleTagGroupCollapsed: (groupName: string) => void;
 
-  updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
-  switchStorageFolder: (nextFolder: string) => Promise<void>;
+  updateSettings: (patch: Partial<AppSettings>) => Promise<{ ok: boolean; error?: string }>;
+  switchStorageFolder: (
+    nextFolder: string,
+    extraSettingsPatch?: Partial<AppSettings>
+  ) => Promise<{ ok: boolean; mergedFromTarget?: boolean; error?: string }>;
+  applyTagGroupEdits: (ops: {
+    renames: Array<{ from: string; to: string }>;
+    deletes: string[];
+    finalGroups: string[];
+  }) => void;
   quitAppSafely: () => Promise<void>;
   importTyporaFromPicker: (mode: 'folder' | 'files') => Promise<void>;
   exportWeekMarkdown: (anchorDate: Date) => Promise<void>;
@@ -341,6 +353,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [toastAction, setToastAction] = useState<ToastAction | null>(null);
+  const [confirmDialog, setConfirmDialog] = useState<ConfirmDialogOptions | null>(null);
+  const confirmResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
   const [syncStatusText, setSyncStatusText] = useState('未同步');
   const [isSyncing, setIsSyncing] = useState(false);
   const autoCheckedUpdateRef = useRef(false);
@@ -373,6 +387,24 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       },
       action ? 5200 : 3200
     );
+  }, []);
+
+  const requestConfirm = useCallback((options: ConfirmDialogOptions): Promise<boolean> => {
+    if (confirmResolverRef.current) {
+      confirmResolverRef.current(false);
+      confirmResolverRef.current = null;
+    }
+    return new Promise<boolean>((resolve) => {
+      confirmResolverRef.current = resolve;
+      setConfirmDialog(options);
+    });
+  }, []);
+
+  const resolveConfirm = useCallback((confirmed: boolean) => {
+    const resolver = confirmResolverRef.current;
+    confirmResolverRef.current = null;
+    setConfirmDialog(null);
+    resolver?.(confirmed);
   }, []);
 
   const dismissStorageLoadError = useCallback(() => {
@@ -1466,37 +1498,85 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   );
 
   // Settings
-  const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
-    const merged: AppSettings = { ...stateRef.current.settings, ...patch };
-    stateRef.current.settings = merged;
-    setSettings(merged);
-    if ('launchAtLogin' in patch) {
-      await window.pulseNote.setLaunchAtLogin(Boolean(patch.launchAtLogin));
-    }
-    const res = await window.pulseNote.saveSettings(merged);
-    if (res.activeDataPath) setActiveDataPath(res.activeDataPath);
-    const snapshot: WorkspaceSnapshot = {
-      schemaVersion: 1,
-      todos: stateRef.current.todos,
-      notes: stateRef.current.notes,
-      tags: stateRef.current.tags,
-      customDayMarks: stateRef.current.customDayMarks,
-      achievements: stateRef.current.achievements,
-      updatedAt: new Date().toISOString()
-    };
-    void window.pulseNote.broadcastState({ snapshot, settings: merged });
-  }, []);
+  const updateSettings = useCallback(
+    async (patch: Partial<AppSettings>): Promise<{ ok: boolean; error?: string }> => {
+      const prevSettings = stateRef.current.settings;
+      const merged: AppSettings = { ...prevSettings, ...patch };
+      const res = await window.pulseNote.saveSettings(merged);
+      if (!res.ok) {
+        const errMsg = res.error || '保存设置失败';
+        showToast(`保存设置失败：${errMsg}`);
+        return { ok: false, error: errMsg };
+      }
+      stateRef.current.settings = merged;
+      setSettings(merged);
+      if (res.activeDataPath) setActiveDataPath(res.activeDataPath);
+      if ('launchAtLogin' in patch) {
+        try {
+          await window.pulseNote.setLaunchAtLogin(Boolean(patch.launchAtLogin));
+        } catch {
+          // Ignore autostart toggle failure so other saved settings remain intact
+        }
+      }
+      const snapshot: WorkspaceSnapshot = {
+        schemaVersion: 1,
+        todos: stateRef.current.todos,
+        notes: stateRef.current.notes,
+        tags: stateRef.current.tags,
+        customDayMarks: stateRef.current.customDayMarks,
+        achievements: stateRef.current.achievements,
+        updatedAt: new Date().toISOString()
+      };
+      void window.pulseNote.broadcastState({ snapshot, settings: merged });
+      return { ok: true };
+    },
+    [showToast]
+  );
 
   const switchStorageFolder = useCallback(
-    async (nextFolder: string) => {
-      flushPendingSave();
-      const targetRead = await window.pulseNote.loadWorkspaceAtFolder(nextFolder);
-      if (targetRead.loadError) {
-        showToast(`目标目录数据损坏，已取消切换：${targetRead.loadError}`);
-        return;
+    async (
+      nextFolder: string,
+      extraSettingsPatch?: Partial<AppSettings>
+    ): Promise<{ ok: boolean; mergedFromTarget?: boolean; error?: string }> => {
+      const normalizedFolder = nextFolder.trim();
+      const cur = stateRef.current;
+
+      // Flush any unsaved snapshot to the current folder first before reading/switching
+      if (hasPendingSaveRef.current || saveTimerRef.current) {
+        if (saveTimerRef.current) {
+          window.clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        hasPendingSaveRef.current = false;
+        if (!storageProtectedRef.current) {
+          const preSnapshot: WorkspaceSnapshot = {
+            schemaVersion: 1,
+            todos: cur.todos,
+            notes: cur.notes,
+            tags: cur.tags,
+            customDayMarks: cur.customDayMarks,
+            achievements: cur.achievements,
+            updatedAt: new Date().toISOString()
+          };
+          await window.pulseNote.saveWorkspace(preSnapshot);
+        }
       }
 
-      const cur = stateRef.current;
+      let targetRead: { snapshot: WorkspaceSnapshot | null; exists: boolean; loadError?: string | null };
+      try {
+        targetRead = await window.pulseNote.loadWorkspaceAtFolder(normalizedFolder);
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        showToast(`无法访问目标数据目录：${errMsg}`);
+        return { ok: false, error: errMsg };
+      }
+
+      if (targetRead.loadError) {
+        const errMsg = `目标目录数据损坏，已取消切换：${targetRead.loadError}`;
+        showToast(errMsg);
+        return { ok: false, error: errMsg };
+      }
+
       const localSnapshot: WorkspaceSnapshot = {
         schemaVersion: 1,
         todos: cur.todos,
@@ -1511,54 +1591,98 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         ? mergeSnapshots(localSnapshot, targetRead.snapshot)
         : localSnapshot;
 
+      const prevSettings = cur.settings;
       const mergedSettings: AppSettings = {
-        ...cur.settings,
-        customStorageFolderPath: nextFolder
+        ...prevSettings,
+        ...(extraSettingsPatch ?? {}),
+        customStorageFolderPath: normalizedFolder
       };
+
+      const saveSettingsRes = await window.pulseNote.saveSettings(mergedSettings);
+      if (!saveSettingsRes.ok) {
+        const errMsg = saveSettingsRes.error || '无法切换到目标存储目录';
+        showToast(`更改数据目录失败：${errMsg}`);
+        return { ok: false, error: errMsg };
+      }
 
       const nextTags = finalSnapshot.tags.length > 0 ? finalSnapshot.tags : DEFAULT_TAGS;
       const nextMarks = finalSnapshot.customDayMarks ?? {};
       const nextAch = finalSnapshot.achievements ?? cur.achievements;
+      const snapshotToPersist: WorkspaceSnapshot = {
+        schemaVersion: 1,
+        todos: finalSnapshot.todos,
+        notes: finalSnapshot.notes,
+        tags: nextTags,
+        customDayMarks: nextMarks,
+        achievements: nextAch,
+        updatedAt: new Date().toISOString()
+      };
+
+      const saveWsRes = await window.pulseNote.saveWorkspace(snapshotToPersist);
+      if (!saveWsRes.ok) {
+        // Roll back settings.json to previous folder so the app stays consistent
+        await window.pulseNote.saveSettings(prevSettings);
+        const errMsg = saveWsRes.error || '无法在目标目录写入工作区数据';
+        showToast(`写入目标目录失败，已回滚：${errMsg}`);
+        return { ok: false, error: errMsg };
+      }
 
       storageProtectedRef.current = false;
       setStorageLoadError(null);
       skipNextSaveRef.current = true;
       stateRef.current = {
-        todos: finalSnapshot.todos,
-        notes: finalSnapshot.notes,
+        todos: snapshotToPersist.todos,
+        notes: snapshotToPersist.notes,
         tags: nextTags,
         customDayMarks: nextMarks,
         achievements: nextAch,
         settings: mergedSettings
       };
-      setTodos(finalSnapshot.todos);
-      setNotes(finalSnapshot.notes);
+      setTodos(snapshotToPersist.todos);
+      setNotes(snapshotToPersist.notes);
       setTags(nextTags);
       setCustomDayMarks(nextMarks);
       setAchievements(nextAch);
       setSettings(mergedSettings);
+      if (saveSettingsRes.activeDataPath) setActiveDataPath(saveSettingsRes.activeDataPath);
 
-      const res = await window.pulseNote.saveSettings(mergedSettings);
-      if (res.activeDataPath) setActiveDataPath(res.activeDataPath);
-
-      persistSnapshotNow({
-        todos: finalSnapshot.todos,
-        notes: finalSnapshot.notes,
-        tags: nextTags,
-        customDayMarks: nextMarks,
-        achievements: nextAch,
-        settings: mergedSettings
-      });
-
-      if (targetRead.snapshot) {
-        showToast('已切换数据目录，并与目录内原有工作区数据完成双向合并');
-      } else if (nextFolder) {
-        showToast(`已切换数据存储目录并同步当前数据：${nextFolder}`);
-      } else {
-        showToast('已恢复默认数据存储目录');
+      if (extraSettingsPatch && 'launchAtLogin' in extraSettingsPatch) {
+        try {
+          await window.pulseNote.setLaunchAtLogin(Boolean(extraSettingsPatch.launchAtLogin));
+        } catch {
+          // Ignore autostart toggle failure
+        }
       }
+
+      void window.pulseNote.broadcastState({ snapshot: snapshotToPersist, settings: mergedSettings });
+      return { ok: true, mergedFromTarget: Boolean(targetRead.snapshot) };
     },
-    [flushPendingSave, persistSnapshotNow, showToast]
+    [showToast]
+  );
+
+  const applyTagGroupEdits = useCallback(
+    (ops: {
+      renames: Array<{ from: string; to: string }>;
+      deletes: string[];
+      finalGroups: string[];
+    }) => {
+      if (ops.renames.length === 0 && ops.deletes.length === 0) return;
+      const nowISO = new Date().toISOString();
+      const deleteSet = new Set(ops.deletes);
+      setTags((prev) =>
+        prev.map((t) => {
+          if (!t.group) return t;
+          let g: string | undefined = t.group;
+          for (const r of ops.renames) {
+            if (g === r.from) g = r.to;
+          }
+          if (g && deleteSet.has(g)) g = undefined;
+          if (g === t.group) return t;
+          return { ...t, group: g, updatedAt: nowISO };
+        })
+      );
+    },
+    []
   );
 
   const quitAppSafely = useCallback(async () => {
@@ -2202,6 +2326,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     toastMessage,
     toastAction,
     showToast,
+    confirmDialog,
+    requestConfirm,
+    resolveConfirm,
     syncStatusText,
     isSyncing,
     activeTodos,
@@ -2250,6 +2377,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     toggleTagGroupCollapsed,
     updateSettings,
     switchStorageFolder,
+    applyTagGroupEdits,
     quitAppSafely,
     importTyporaFromPicker,
     exportWeekMarkdown,

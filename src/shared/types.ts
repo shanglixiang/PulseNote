@@ -144,6 +144,7 @@ export const DEFAULT_TAGS: TagItem[] = [
 export type AppearanceMode = 'system' | 'light' | 'dark';
 export type AccentTheme = 'indigo' | 'ocean' | 'emerald' | 'amber' | 'rose';
 export type CloudPreset = 'jianguoyun' | 'nextcloud' | 'custom';
+export type WebDAVProxyMode = 'auto' | 'system' | 'direct' | 'custom';
 export type CalendarViewMode = 'month' | 'week' | 'day';
 export type WeeklyTabMode = 'todos' | 'summary' | 'split';
 export type SidebarModuleId =
@@ -199,6 +200,8 @@ export interface AppSettings {
   webDAVPassword: string;
   webDAVRemoteFolder: string;
   webDAVAutoSyncMinutes: number;
+  webDAVProxyMode: WebDAVProxyMode;
+  webDAVProxyURL: string;
 
   appearanceMode: AppearanceMode;
   accentTheme: AccentTheme;
@@ -254,6 +257,8 @@ export function defaultSettings(): AppSettings {
     webDAVPassword: '',
     webDAVRemoteFolder: 'PulseNote',
     webDAVAutoSyncMinutes: 5,
+    webDAVProxyMode: 'auto',
+    webDAVProxyURL: '',
 
     appearanceMode: 'system',
     accentTheme: 'indigo',
@@ -546,5 +551,14 @@ export function normalizeSettings(raw: unknown): AppSettings {
   if (!Array.isArray(merged.hiddenSidebarModules)) merged.hiddenSidebarModules = [];
   if (!Array.isArray(merged.tagGroups)) merged.tagGroups = base.tagGroups;
   if (!Array.isArray(merged.collapsedTagGroups)) merged.collapsedTagGroups = [];
+  if (
+    merged.webDAVProxyMode !== 'auto' &&
+    merged.webDAVProxyMode !== 'system' &&
+    merged.webDAVProxyMode !== 'direct' &&
+    merged.webDAVProxyMode !== 'custom'
+  ) {
+    merged.webDAVProxyMode = 'auto';
+  }
+  merged.webDAVProxyURL = typeof merged.webDAVProxyURL === 'string' ? merged.webDAVProxyURL.trim() : '';
   return merged;
 }

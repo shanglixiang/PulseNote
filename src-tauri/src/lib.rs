@@ -23,7 +23,7 @@ use tauri_plugin_opener::OpenerExt;
 #[cfg(target_os = "macos")]
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/trayTemplate@2x.png");
 #[cfg(not(target_os = "macos"))]
-const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-light.png");
+const TRAY_ICON_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
 
 pub struct AppLifecycleState {
     pub is_quitting: AtomicBool,
@@ -287,8 +287,10 @@ fn get_app_version(app: AppHandle) -> String {
 #[tauri::command]
 fn reveal_data_folder(app: AppHandle, custom_folder: Option<String>) -> Result<(), String> {
     let dir = storage::active_data_dir(&app, custom_folder.as_deref())?;
+    storage::ensure_dir(&dir)?;
+    let clean_dir = storage::normalize_fs_path(&dir);
     app.opener()
-        .open_path(dir.to_string_lossy().to_string(), None::<&str>)
+        .open_path(clean_dir.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| format!("打开文件夹失败: {e}"))
 }
 
@@ -303,16 +305,30 @@ fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn pick_folder(app: AppHandle, title: Option<String>) -> Option<String> {
+async fn pick_folder(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    title: Option<String>,
+    initial_dir: Option<String>,
+) -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut builder = app.dialog().file();
+    let mut builder = app.dialog().file().set_parent(&window);
     if let Some(t) = title {
         builder = builder.set_title(t);
+    }
+    if let Some(dir_str) = initial_dir {
+        let trimmed = dir_str.trim();
+        if !trimmed.is_empty() {
+            let p = storage::normalize_fs_path(std::path::Path::new(trimmed));
+            if p.is_dir() {
+                builder = builder.set_directory(p);
+            }
+        }
     }
     builder.pick_folder(move |fp| {
         let path = fp
             .and_then(|p| p.into_path().ok())
-            .map(|p| p.to_string_lossy().to_string());
+            .map(|p| storage::normalize_fs_path(&p).to_string_lossy().to_string());
         let _ = tx.send(path);
     });
     rx.await.ok().flatten()
@@ -321,12 +337,13 @@ async fn pick_folder(app: AppHandle, title: Option<String>) -> Option<String> {
 #[tauri::command]
 async fn pick_files(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     title: Option<String>,
     extensions: Option<Vec<String>>,
     multi: Option<bool>,
 ) -> Vec<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut builder = app.dialog().file();
+    let mut builder = app.dialog().file().set_parent(&window);
     if let Some(t) = title {
         builder = builder.set_title(t);
     }
@@ -340,7 +357,7 @@ async fn pick_files(
                 .unwrap_or_default()
                 .into_iter()
                 .filter_map(|p| p.into_path().ok())
-                .map(|p| p.to_string_lossy().to_string())
+                .map(|p| storage::normalize_fs_path(&p).to_string_lossy().to_string())
                 .collect();
             let _ = tx.send(paths);
         });
@@ -348,7 +365,7 @@ async fn pick_files(
         builder.pick_file(move |fp| {
             let paths = fp
                 .and_then(|p| p.into_path().ok())
-                .map(|p| vec![p.to_string_lossy().to_string()])
+                .map(|p| vec![storage::normalize_fs_path(&p).to_string_lossy().to_string()])
                 .unwrap_or_default();
             let _ = tx.send(paths);
         });
@@ -681,7 +698,18 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .item(&quit)
         .build()?;
 
+    #[cfg(target_os = "macos")]
     let icon = Image::from_bytes(TRAY_ICON_BYTES)?;
+    #[cfg(not(target_os = "macos"))]
+    let icon = match app.default_window_icon() {
+        Some(default_icon) => Image::new_owned(
+            default_icon.rgba().to_vec(),
+            default_icon.width(),
+            default_icon.height(),
+        ),
+        None => Image::from_bytes(TRAY_ICON_BYTES)?,
+    };
+
     let builder = TrayIconBuilder::with_id("main-tray");
     #[cfg(target_os = "macos")]
     let builder = builder.icon_templated(icon);

@@ -12,7 +12,8 @@ export const NotesView: React.FC = () => {
     setSelectedNoteId,
     addQuickNote,
     updateNote,
-    deleteNote
+    deleteNote,
+    requestConfirm
   } = useApp();
   const [tagFilter, setTagFilter] = useState<string | null>(null);
 
@@ -187,7 +188,15 @@ export const NotesView: React.FC = () => {
                   type="button"
                   className="btn btn-danger btn-icon"
                   title="删除便签"
-                  onClick={() => deleteNote(currentNote.id)}
+                  onClick={async () => {
+                    const ok = await requestConfirm({
+                      title: '确认删除该便签？',
+                      description: `「${currentNote.title || '未命名便签'}」将被移入回收站，可随时在回收站恢复。`,
+                      confirmLabel: '移入回收站',
+                      danger: true
+                    });
+                    if (ok) deleteNote(currentNote.id);
+                  }}
                 >
                   <Trash2 size={14} />
                 </button>

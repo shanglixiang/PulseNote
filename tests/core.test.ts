@@ -51,6 +51,12 @@ import {
 } from '../src/shared/reminderEngine';
 import { mergeSnapshots } from '../src/shared/merge';
 import { generateWeeklySummary } from '../src/shared/summary';
+import {
+  EDITABLE_SETTINGS_KEYS,
+  hasSettingsKeysChanged,
+  sanitizeSettingsDraft,
+  SYNC_SETTINGS_KEYS
+} from '../src/shared/settingsDraft';
 
 test('Friday weekKey calculation matches Typora naming convention', () => {
   // 2026-12-24 is Thursday -> Friday is 2026-12-25
@@ -1207,4 +1213,71 @@ test('weekNumber is consistent across year boundaries and SemVer handles numeric
     selectPlatformReleaseAsset(armOnlyAssets, 'darwin', 'arm64')?.name,
     'PulseNote_1.0.5_aarch64.dmg'
   );
+});
+
+test('normalizeSettings validates webDAVProxyMode and trims proxy URL safely', () => {
+  const defaults = normalizeSettings({});
+  assert.equal(defaults.webDAVProxyMode, 'auto');
+  assert.equal(defaults.webDAVProxyURL, '');
+
+  const direct = normalizeSettings({ webDAVProxyMode: 'direct', webDAVProxyURL: '  http://127.0.0.1:7890  ' });
+  assert.equal(direct.webDAVProxyMode, 'direct');
+  assert.equal(direct.webDAVProxyURL, 'http://127.0.0.1:7890');
+
+  const custom = normalizeSettings({ webDAVProxyMode: 'custom', webDAVProxyURL: 'socks5://127.0.0.1:7891' });
+  assert.equal(custom.webDAVProxyMode, 'custom');
+  assert.equal(custom.webDAVProxyURL, 'socks5://127.0.0.1:7891');
+
+  const invalid = normalizeSettings({ webDAVProxyMode: 'invalid-mode' as never });
+  assert.equal(invalid.webDAVProxyMode, 'auto');
+});
+
+test('settingsDraft dirty detection ignores background bookkeeping fields and sanitizes editable values', () => {
+  const saved = defaultSettings();
+  const withBookkeepingOnly = {
+    ...saved,
+    lastMorningBriefingDayKey: '2026-12-26',
+    lastWeeklySummaryPromptWeekKey: '20261225',
+    lastWebDAVSyncAt: '2026-12-26T08:00:00Z'
+  };
+  assert.equal(hasSettingsKeysChanged(saved, withBookkeepingOnly, EDITABLE_SETTINGS_KEYS), false);
+
+  // Whitespace-only difference in paths/URLs should not mark dirty
+  const withWhitespace = {
+    ...saved,
+    customStorageFolderPath: '   ',
+    webDAVRemoteFolder: '  PulseNote  '
+  };
+  assert.equal(hasSettingsKeysChanged(saved, withWhitespace, EDITABLE_SETTINGS_KEYS), false);
+
+  // Changing proxy mode marks both editable and sync settings dirty
+  const changedProxy = { ...saved, webDAVProxyMode: 'direct' as const };
+  assert.equal(hasSettingsKeysChanged(saved, changedProxy, EDITABLE_SETTINGS_KEYS), true);
+  assert.equal(hasSettingsKeysChanged(saved, changedProxy, SYNC_SETTINGS_KEYS), true);
+
+  // Changing appearance marks editable dirty, but NOT sync settings dirty
+  const changedTheme = { ...saved, appearanceMode: 'dark' as const };
+  assert.equal(hasSettingsKeysChanged(saved, changedTheme, EDITABLE_SETTINGS_KEYS), true);
+  assert.equal(hasSettingsKeysChanged(saved, changedTheme, SYNC_SETTINGS_KEYS), false);
+
+  // Sanitization trims strings, restores default remote folder, and clamps auto sync minutes
+  const sanitized = sanitizeSettingsDraft({
+    ...saved,
+    customStorageFolderPath: '  D:\\PulseNoteData  ',
+    webDAVServerURL: '  https://dav.jianguoyun.com/dav/  ',
+    webDAVUsername: '  user@example.com  ',
+    webDAVPassword: '  app-secret-pass  ',
+    webDAVRemoteFolder: '   ',
+    webDAVProxyMode: 'custom',
+    webDAVProxyURL: '  http://127.0.0.1:7890  ',
+    webDAVAutoSyncMinutes: 999
+  });
+  assert.equal(sanitized.customStorageFolderPath, 'D:\\PulseNoteData');
+  assert.equal(sanitized.webDAVServerURL, 'https://dav.jianguoyun.com/dav/');
+  assert.equal(sanitized.webDAVUsername, 'user@example.com');
+  assert.equal(sanitized.webDAVPassword, 'app-secret-pass');
+  assert.equal(sanitized.webDAVRemoteFolder, 'PulseNote');
+  assert.equal(sanitized.webDAVProxyMode, 'custom');
+  assert.equal(sanitized.webDAVProxyURL, 'http://127.0.0.1:7890');
+  assert.equal(sanitized.webDAVAutoSyncMinutes, 120);
 });

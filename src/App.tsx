@@ -39,6 +39,7 @@ import { FloatingAlertApp } from './views/FloatingAlertApp';
 import { TodoInspector } from './components/TodoInspector';
 import { TodoRow } from './components/TodoRow';
 import { AchievementToast } from './components/AchievementToast';
+import { ConfirmDialog } from './components/ConfirmDialog';
 
 const SearchResultsView: React.FC = () => {
   const { searchQuery, setSearchQuery, activeTodos, activeNotes, sortTodosForDashboard, openNote } =
@@ -142,7 +143,8 @@ const TrashModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, on
     restoreNote,
     permanentlyDeleteTodo,
     permanentlyDeleteNote,
-    emptyTrash
+    emptyTrash,
+    requestConfirm
   } = useApp();
 
   if (!open) return null;
@@ -162,7 +164,19 @@ const TrashModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, on
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             {total > 0 && (
-              <button type="button" className="btn btn-danger btn-sm" onClick={emptyTrash}>
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={async () => {
+                  const ok = await requestConfirm({
+                    title: '确认清空回收站？',
+                    description: `将永久删除回收站内的全部 ${total} 项记录（${deletedTodos.length} 条待办、${deletedNotes.length} 篇便签/笔记），此操作无法恢复。`,
+                    confirmLabel: '永久清空',
+                    danger: true
+                  });
+                  if (ok) emptyTrash();
+                }}
+              >
                 清空回收站
               </button>
             )}
@@ -210,7 +224,15 @@ const TrashModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, on
                           className="btn btn-ghost btn-icon"
                           style={{ color: '#ef4444' }}
                           title="永久删除"
-                          onClick={() => permanentlyDeleteTodo(item.id)}
+                          onClick={async () => {
+                            const ok = await requestConfirm({
+                              title: '确认永久删除该待办？',
+                              description: `「${item.title}」将被彻底删除，此操作无法恢复。`,
+                              confirmLabel: '永久删除',
+                              danger: true
+                            });
+                            if (ok) permanentlyDeleteTodo(item.id);
+                          }}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -248,7 +270,15 @@ const TrashModal: React.FC<{ open: boolean; onClose: () => void }> = ({ open, on
                           className="btn btn-ghost btn-icon"
                           style={{ color: '#ef4444' }}
                           title="永久删除"
-                          onClick={() => permanentlyDeleteNote(note.id)}
+                          onClick={async () => {
+                            const ok = await requestConfirm({
+                              title: '确认永久删除该便签？',
+                              description: `「${note.title || '未命名便签'}」将被彻底删除，此操作无法恢复。`,
+                              confirmLabel: '永久删除',
+                              danger: true
+                            });
+                            if (ok) permanentlyDeleteNote(note.id);
+                          }}
                         >
                           <Trash2 size={13} />
                         </button>
@@ -300,6 +330,9 @@ const MainWorkspaceShell: React.FC = () => {
     isSyncing,
     toastMessage,
     toastAction,
+    confirmDialog,
+    requestConfirm,
+    resolveConfirm,
     undoLastDelete,
     achievementOverview
   } = useApp();
@@ -378,7 +411,7 @@ const MainWorkspaceShell: React.FC = () => {
         return;
       }
 
-      if (e.key === 'Escape' && !settingsOpen) {
+      if (e.key === 'Escape' && !settingsOpen && !confirmDialog) {
         if (trashOpen) {
           setTrashOpen(false);
         } else if (selectedTodoId) {
@@ -393,6 +426,7 @@ const MainWorkspaceShell: React.FC = () => {
   }, [
     isMac,
     settingsOpen,
+    confirmDialog,
     trashOpen,
     selectedTodoId,
     searchQuery,
@@ -898,7 +932,20 @@ const MainWorkspaceShell: React.FC = () => {
             >
               <FolderOpen size={12} /> 打开数据目录
             </button>
-            <button type="button" className="btn btn-danger btn-sm" onClick={dismissStorageLoadError}>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              onClick={async () => {
+                const ok = await requestConfirm({
+                  title: '确认解除只读保护并继续？',
+                  description:
+                    '解除保护后，后续修改将以当前空白工作区覆盖本地 workspace.json。建议先打开数据目录备份原文件。',
+                  confirmLabel: '确认继续',
+                  danger: true
+                });
+                if (ok) dismissStorageLoadError();
+              }}
+            >
               仍以空白继续
             </button>
           </div>
@@ -936,6 +983,7 @@ const MainWorkspaceShell: React.FC = () => {
 
       <SettingsModal />
       <TrashModal open={trashOpen} onClose={() => setTrashOpen(false)} />
+      <ConfirmDialog options={confirmDialog} onResolve={resolveConfirm} />
 
       {(() => {
         const showUpdateBanner =
