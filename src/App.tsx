@@ -35,6 +35,7 @@ import { TagView } from './views/TagView';
 import { AchievementsView } from './views/AchievementsView';
 import { SettingsModal } from './views/SettingsModal';
 import { TrayPopoverApp } from './views/TrayPopoverApp';
+import { QuickCaptureApp } from './views/QuickCaptureApp';
 import { FloatingAlertApp } from './views/FloatingAlertApp';
 import { TodoInspector } from './components/TodoInspector';
 import { TodoRow } from './components/TodoRow';
@@ -1073,6 +1074,14 @@ export const App: React.FC = () => {
     return (
       <AppProvider isSecondaryWindow>
         <TrayPopoverApp />
+      </AppProvider>
+    );
+  }
+
+  if (hash === 'quick-capture') {
+    return (
+      <AppProvider isSecondaryWindow>
+        <QuickCaptureApp />
       </AppProvider>
     );
   }

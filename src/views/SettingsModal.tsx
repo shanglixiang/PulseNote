@@ -10,6 +10,7 @@ import {
   FileCode2,
   FolderInput,
   FolderOpen,
+  Keyboard,
   LayoutGrid,
   Palette,
   Pencil,
@@ -18,7 +19,8 @@ import {
   RotateCcw,
   Save,
   Trash2,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 import {
   ACCENT_THEMES,
@@ -43,6 +45,13 @@ import {
   GITHUB_RELEASES_URL,
   GITHUB_REPO_URL
 } from '../shared/semver';
+import {
+  defaultQuickCaptureShortcut,
+  formatShortcutForDisplay,
+  keyboardEventToAccelerator,
+  quickCaptureShortcutPresets,
+  resolveQuickCaptureShortcut
+} from '../shared/shortcut';
 import { SettingsTabId, useApp } from '../store/AppContext';
 import { TimePicker } from '../components/DateTimePicker';
 
@@ -111,7 +120,8 @@ export const SettingsModal: React.FC = () => {
     showToast,
     requestConfirm,
     confirmDialog,
-    allTagGroups
+    allTagGroups,
+    quickCaptureShortcutError
   } = useApp();
 
   const [tab, setTab] = useState<SettingsTab>(settingsInitialTab);
@@ -128,6 +138,7 @@ export const SettingsModal: React.FC = () => {
   const [newGroupInput, setNewGroupInput] = useState('');
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [editingGroupName, setEditingGroupName] = useState('');
+  const [recordingShortcut, setRecordingShortcut] = useState(false);
 
   const wasOpenRef = useRef(false);
 
@@ -144,6 +155,7 @@ export const SettingsModal: React.FC = () => {
       setTestResult(null);
       setEditingGroup(null);
       setNewGroupInput('');
+      setRecordingShortcut(false);
     }
     wasOpenRef.current = settingsOpen;
   }, [settingsOpen, settingsInitialTab, settings, allTagGroups]);
@@ -318,7 +330,7 @@ export const SettingsModal: React.FC = () => {
     if (!settingsOpen) return;
     const isMac = window.pulseNote?.platform === 'darwin';
     const onKeyDown = (e: KeyboardEvent) => {
-      if (confirmDialog) return;
+      if (confirmDialog || recordingShortcut) return;
       const mod = isMac ? e.metaKey : e.ctrlKey;
       if (mod && !e.altKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
@@ -335,7 +347,7 @@ export const SettingsModal: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, confirmDialog, isDirty, saving, handleSaveSettings, requestCloseModal]);
+  }, [settingsOpen, confirmDialog, recordingShortcut, isDirty, saving, handleSaveSettings, requestCloseModal]);
 
   if (!settingsOpen) return null;
 
@@ -994,6 +1006,9 @@ export const SettingsModal: React.FC = () => {
                       />
                     </div>
                   </div>
+                  <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: -4 }}>
+                    🔒 应用密码优先加密托管于系统钥匙串（{isMac ? 'macOS Keychain' : 'Windows 凭据管理器'}），不再以明文保存在本地配置文件中；同步采用 ETag 条件写入以防止多端覆盖。
+                  </div>
 
                   <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
                     <div className="field-group">
@@ -1237,6 +1252,133 @@ export const SettingsModal: React.FC = () => {
                       );
                     })}
                   </div>
+                </div>
+
+                <div className="field-group" style={{ paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+                  <div className="switch-row">
+                    <div>
+                      <strong style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                        <Keyboard size={14} color="var(--accent)" /> 全局快捷键悬浮速记
+                      </strong>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        在任意软件中随时一键呼出居中速记条，支持自然语言时间（如「明天下午3点」「周五前」「30分钟后」）与工作日志快速追加
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`switch${draft.globalQuickCaptureEnabled ? ' on' : ''}`}
+                      onClick={() =>
+                        patchDraft({
+                          globalQuickCaptureEnabled: !draft.globalQuickCaptureEnabled
+                        })
+                      }
+                    >
+                      <span className="switch-knob" />
+                    </button>
+                  </div>
+
+                  {draft.globalQuickCaptureEnabled && (
+                    <div
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 8,
+                        marginTop: 8,
+                        padding: '10px 12px',
+                        borderRadius: 10,
+                        background: 'var(--bg-input)',
+                        border: '1px solid var(--border)'
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className={`shortcut-recorder-btn${recordingShortcut ? ' recording' : ''}`}
+                          onClick={() => setRecordingShortcut((v) => !v)}
+                          onBlur={() => setRecordingShortcut(false)}
+                          onKeyDown={(e) => {
+                            if (!recordingShortcut) return;
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (e.key === 'Escape') {
+                              setRecordingShortcut(false);
+                              return;
+                            }
+                            const acc = keyboardEventToAccelerator(
+                              e,
+                              window.pulseNote?.platform ?? 'darwin'
+                            );
+                            if (acc) {
+                              patchDraft({ globalQuickCaptureShortcut: acc });
+                              setRecordingShortcut(false);
+                            }
+                          }}
+                        >
+                          {recordingShortcut
+                            ? '请直接按下组合键（需含 ⌘/Ctrl/Alt，Esc 取消）...'
+                            : formatShortcutForDisplay(
+                                resolveQuickCaptureShortcut(
+                                  draft.globalQuickCaptureShortcut,
+                                  window.pulseNote?.platform ?? 'darwin'
+                                ),
+                                window.pulseNote?.platform ?? 'darwin'
+                              )}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => {
+                            patchDraft({ globalQuickCaptureShortcut: '' });
+                            setRecordingShortcut(false);
+                          }}
+                          title={`恢复默认快捷键 ${defaultQuickCaptureShortcut(window.pulseNote?.platform ?? 'darwin')}`}
+                        >
+                          <RotateCcw size={12} /> 恢复默认
+                        </button>
+
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          onClick={() => void window.pulseNote.openQuickCapture()}
+                        >
+                          <Zap size={12} /> 立即试用
+                        </button>
+                      </div>
+
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>常用预设：</span>
+                        {quickCaptureShortcutPresets(window.pulseNote?.platform ?? 'darwin').map(
+                          (preset) => {
+                            const active =
+                              resolveQuickCaptureShortcut(
+                                draft.globalQuickCaptureShortcut,
+                                window.pulseNote?.platform ?? 'darwin'
+                              ).toLowerCase() === preset.accelerator.toLowerCase();
+                            return (
+                              <button
+                                key={preset.accelerator}
+                                type="button"
+                                className={`chip-btn${active ? ' active' : ''}`}
+                                onClick={() => {
+                                  patchDraft({ globalQuickCaptureShortcut: preset.accelerator });
+                                  setRecordingShortcut(false);
+                                }}
+                              >
+                                {preset.label}
+                              </button>
+                            );
+                          }
+                        )}
+                      </div>
+
+                      {quickCaptureShortcutError && (
+                        <div style={{ fontSize: 11.5, color: '#ef4444', lineHeight: 1.5 }}>
+                          ⚠️ {quickCaptureShortcutError}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="switch-row">

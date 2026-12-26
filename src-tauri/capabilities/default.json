@@ -1,8 +1,8 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capabilities for PulseNote main, tray, and floating alert windows",
-  "windows": ["main", "tray", "alert-*"],
+  "description": "Default capabilities for PulseNote main, tray, quick-capture, and floating alert windows",
+  "windows": ["main", "tray", "quick-capture", "alert-*"],
   "permissions": [
     "core:default",
     "core:window:allow-start-dragging",

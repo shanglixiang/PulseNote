@@ -206,6 +206,8 @@ interface AppContextValue {
     deletes: string[];
     finalGroups: string[];
   }) => void;
+  flushPendingSave: () => void;
+  quickCaptureShortcutError: string | null;
   quitAppSafely: () => Promise<void>;
   importTyporaFromPicker: (mode: 'folder' | 'files') => Promise<void>;
   exportWeekMarkdown: (anchorDate: Date) => Promise<void>;
@@ -357,6 +359,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const confirmResolverRef = useRef<((confirmed: boolean) => void) | null>(null);
   const [syncStatusText, setSyncStatusText] = useState('未同步');
   const [isSyncing, setIsSyncing] = useState(false);
+  const [quickCaptureShortcutError, setQuickCaptureShortcutError] = useState<string | null>(null);
   const autoCheckedUpdateRef = useRef(false);
   const storageProtectedRef = useRef(false);
   const syncInFlightRef = useRef(false);
@@ -474,6 +477,18 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         setSettings(res.settings);
         setActiveDataPath(res.activeDataPath);
         setDefaultDataPath(res.defaultDataPath);
+        if (!isSecondaryWindow) {
+          void window.pulseNote
+            .setGlobalQuickCaptureShortcut({
+              enabled: res.settings.globalQuickCaptureEnabled,
+              shortcut: res.settings.globalQuickCaptureShortcut
+            })
+            .then((scRes) => {
+              if (!mounted) return;
+              setQuickCaptureShortcutError(scRes.ok ? null : scRes.error || '全局快捷键注册失败');
+            })
+            .catch(() => {});
+        }
 
         if (res.snapshot) {
           storageProtectedRef.current = false;
@@ -889,7 +904,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         isDeleted: false
       };
 
-      setTodos((prev) => [item, ...prev]);
+      const nextTodos = [item, ...stateRef.current.todos];
+      stateRef.current.todos = nextTodos;
+      setTodos(nextTodos);
       return item;
     },
     [ensureTag]
@@ -1226,14 +1243,14 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   const upsertDailyLog = useCallback((date: Date, content: string) => {
     const dk = dayKey(date);
     const nowISO = new Date().toISOString();
-    setNotes((prev) => {
-      const idx = prev.findIndex((n) => !n.isDeleted && n.kind === 'dailyLog' && n.dateKey === dk);
-      if (idx >= 0) {
-        const copy = [...prev];
-        copy[idx] = { ...copy[idx], content, updatedAt: nowISO };
-        return copy;
-      }
-      return [
+    const prev = stateRef.current.notes;
+    const idx = prev.findIndex((n) => !n.isDeleted && n.kind === 'dailyLog' && n.dateKey === dk);
+    let nextNotes: WorkNote[];
+    if (idx >= 0) {
+      nextNotes = [...prev];
+      nextNotes[idx] = { ...nextNotes[idx], content, updatedAt: nowISO };
+    } else {
+      nextNotes = [
         {
           id: crypto.randomUUID(),
           kind: 'dailyLog',
@@ -1248,7 +1265,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         },
         ...prev
       ];
-    });
+    }
+    stateRef.current.notes = nextNotes;
+    setNotes(nextNotes);
   }, []);
 
   const weeklySummaryFor = useCallback(
@@ -1502,8 +1521,33 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     async (patch: Partial<AppSettings>): Promise<{ ok: boolean; error?: string }> => {
       const prevSettings = stateRef.current.settings;
       const merged: AppSettings = { ...prevSettings, ...patch };
+      const shortcutChanged =
+        'globalQuickCaptureEnabled' in patch || 'globalQuickCaptureShortcut' in patch;
+      if (shortcutChanged) {
+        const scRes = await window.pulseNote.setGlobalQuickCaptureShortcut({
+          enabled: merged.globalQuickCaptureEnabled,
+          shortcut: merged.globalQuickCaptureShortcut
+        });
+        if (!scRes.ok) {
+          // Restore previous working shortcut on failure
+          void window.pulseNote.setGlobalQuickCaptureShortcut({
+            enabled: prevSettings.globalQuickCaptureEnabled,
+            shortcut: prevSettings.globalQuickCaptureShortcut
+          });
+          const errMsg = scRes.error || '全局快捷键注册失败';
+          setQuickCaptureShortcutError(errMsg);
+          return { ok: false, error: errMsg };
+        }
+        setQuickCaptureShortcutError(null);
+      }
       const res = await window.pulseNote.saveSettings(merged);
       if (!res.ok) {
+        if (shortcutChanged) {
+          void window.pulseNote.setGlobalQuickCaptureShortcut({
+            enabled: prevSettings.globalQuickCaptureEnabled,
+            shortcut: prevSettings.globalQuickCaptureShortcut
+          });
+        }
         const errMsg = res.error || '保存设置失败';
         showToast(`保存设置失败：${errMsg}`);
         return { ok: false, error: errMsg };
@@ -1652,6 +1696,18 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         } catch {
           // Ignore autostart toggle failure
         }
+      }
+
+      if (
+        extraSettingsPatch &&
+        ('globalQuickCaptureEnabled' in extraSettingsPatch ||
+          'globalQuickCaptureShortcut' in extraSettingsPatch)
+      ) {
+        const scRes = await window.pulseNote.setGlobalQuickCaptureShortcut({
+          enabled: mergedSettings.globalQuickCaptureEnabled,
+          shortcut: mergedSettings.globalQuickCaptureShortcut
+        });
+        setQuickCaptureShortcutError(scRes.ok ? null : scRes.error || '全局快捷键注册失败');
       }
 
       void window.pulseNote.broadcastState({ snapshot: snapshotToPersist, settings: mergedSettings });
@@ -2378,6 +2434,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     updateSettings,
     switchStorageFolder,
     applyTagGroupEdits,
+    flushPendingSave,
+    quickCaptureShortcutError,
     quitAppSafely,
     importTyporaFromPicker,
     exportWeekMarkdown,

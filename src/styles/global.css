@@ -2993,3 +2993,265 @@ button.ach-heat-cell:not(:disabled):hover {
   gap: 8px;
   margin-top: 4px;
 }
+
+/* ===== Global Quick Capture Bar & NLP Schedule Preview ===== */
+.quick-capture-wrap {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  background: transparent;
+}
+
+.quick-capture-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  border-radius: 15px;
+  border: 1px solid rgba(15, 23, 42, 0.16);
+  box-shadow: none;
+  overflow: hidden;
+}
+
+:root[data-theme='dark'] .quick-capture-shell {
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow: none;
+}
+
+.quick-capture-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 9px;
+  background: var(--bg-sidebar);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.quick-capture-modes {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.qc-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.qc-mode-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.qc-mode-pill.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: rgba(79, 109, 245, 0.35);
+  font-weight: 600;
+}
+
+.qc-kbd-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.quick-capture-form {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  padding: 14px 16px 12px;
+  gap: 10px;
+}
+
+.quick-capture-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  border-radius: 11px;
+  background: var(--bg-input);
+  border: 1.5px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.quick-capture-input {
+  flex: 1;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 15px;
+  line-height: 1.4;
+  outline: none;
+}
+
+.quick-capture-input::placeholder {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.quick-capture-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 26px;
+}
+
+.qc-tag-suggest {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px dashed var(--border);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.14s ease, color 0.14s ease, background 0.14s ease;
+}
+
+.qc-tag-suggest:hover {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.quick-capture-footer {
+  padding: 8px 14px;
+  background: var(--bg-app);
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.qc-hints {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.qc-hints kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 10.5px;
+  margin-right: 2px;
+}
+
+.qc-saved-notice {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #10b981;
+  font-weight: 600;
+}
+
+/* Live NLP date preview pill (QuickAddBar, TrayPopover, QuickCapture) */
+.nlp-preview-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+}
+
+.nlp-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 7px 0 8px;
+  border-radius: 999px;
+  background: rgba(14, 165, 233, 0.14);
+  border: 1px solid rgba(14, 165, 233, 0.36);
+  color: #0284c7;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+:root[data-theme='dark'] .nlp-chip {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.38);
+  color: #38bdf8;
+}
+
+.nlp-chip-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  opacity: 0.72;
+  cursor: pointer;
+  padding: 0;
+}
+
+.nlp-chip-close:hover {
+  opacity: 1;
+  background: rgba(14, 165, 233, 0.22);
+}
+
+/* Settings Shortcut Recorder Button */
+.shortcut-recorder-btn {
+  min-width: 170px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, color 0.15s ease;
+}
+
+.shortcut-recorder-btn:hover {
+  border-color: var(--accent);
+}
+
+.shortcut-recorder-btn.recording {
+  border-color: var(--accent);
+  color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}

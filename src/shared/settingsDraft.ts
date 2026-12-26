@@ -27,6 +27,8 @@ export const EDITABLE_SETTINGS_KEYS = [
   'accentTheme',
   'launchAtLogin',
   'showMenuBarCount',
+  'globalQuickCaptureEnabled',
+  'globalQuickCaptureShortcut',
   'enabledCalendarViews',
   'defaultCalendarView',
   'enabledWeeklyTabs',
@@ -59,6 +61,7 @@ function normalizeValueForCompare(key: keyof AppSettings, value: unknown): unkno
     key === 'webDAVUsername' ||
     key === 'webDAVPassword' ||
     key === 'webDAVProxyURL' ||
+    key === 'globalQuickCaptureShortcut' ||
     key === 'updateMirrorPrefix'
   ) {
     return typeof value === 'string' ? value.trim() : '';
@@ -100,6 +103,7 @@ export function sanitizeSettingsDraft(draft: AppSettings): Partial<AppSettings> 
       key === 'webDAVUsername' ||
       key === 'webDAVPassword' ||
       key === 'webDAVProxyURL' ||
+      key === 'globalQuickCaptureShortcut' ||
       key === 'updateMirrorPrefix'
     ) {
       patch[key] = (typeof raw === 'string' ? raw.trim() : '') as never;

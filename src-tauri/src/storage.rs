@@ -313,18 +313,35 @@ fn read_workspace_snapshot_safe(
 }
 
 #[tauri::command]
-pub fn load_raw_workspace(app: AppHandle) -> Result<RawWorkspaceLoad, String> {
+pub fn load_raw_workspace(
+    app: AppHandle,
+    storage_state: State<'_, StorageState>,
+    secret_state: State<'_, crate::secrets::SecretState>,
+) -> Result<RawWorkspaceLoad, String> {
     let default_dir = default_data_dir(&app)?;
     ensure_dir(&default_dir)?;
 
     let settings_path = default_dir.join("settings.json");
-    let raw_settings: Option<Value> = if settings_path.exists() {
+    let mut raw_settings: Option<Value> = if settings_path.exists() {
         fs::read_to_string(&settings_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
     } else {
         None
     };
+
+    if let Some(settings) = raw_settings.as_mut() {
+        if crate::secrets::hydrate_loaded_settings(&secret_state, settings) {
+            // Legacy plain-text password migrated into the keychain: rewrite settings.json without it.
+            let sanitized = crate::secrets::prepare_settings_for_disk(&secret_state, settings);
+            if let Ok(serialized) = serde_json::to_string_pretty(&sanitized) {
+                if let Ok(_guard) = storage_state.write_lock.lock() {
+                    let seq = storage_state.tmp_seq.fetch_add(1, Ordering::Relaxed);
+                    let _ = atomic_write_string(&settings_path, &serialized, true, seq);
+                }
+            }
+        }
+    }
 
     let custom_folder = raw_settings
         .as_ref()
@@ -443,6 +460,7 @@ pub fn save_workspace_json(
 pub fn save_settings_json(
     app: AppHandle,
     storage_state: State<'_, StorageState>,
+    secret_state: State<'_, crate::secrets::SecretState>,
     settings: Value,
     custom_folder: Option<String>,
 ) -> Result<String, String> {
@@ -458,7 +476,8 @@ pub fn save_settings_json(
 
     let default_dir = default_data_dir(&app)?;
     let settings_path = default_dir.join("settings.json");
-    let serialized = serde_json::to_string_pretty(&settings)
+    let sanitized = crate::secrets::prepare_settings_for_disk(&secret_state, &settings);
+    let serialized = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("序列化 settings.json 失败: {e}"))?;
     let seq = storage_state.tmp_seq.fetch_add(1, Ordering::Relaxed);
     atomic_write_string(&settings_path, &serialized, true, seq)?;
@@ -640,6 +659,8 @@ pub struct HttpResponsePayload {
     pub body: String,
     pub error: Option<String>,
     pub used_direct_fallback: bool,
+    /// Entity tag returned by the server (used for optimistic-concurrency `If-Match` writes)
+    pub etag: Option<String>,
 }
 
 async fn send_webdav_once(
@@ -648,7 +669,7 @@ async fn send_webdav_once(
     url: &str,
     headers: &HashMap<String, String>,
     body: Option<&str>,
-) -> Result<(u16, String), reqwest::Error> {
+) -> Result<(u16, String, Option<String>), reqwest::Error> {
     let mut req = client.request(method, url);
     for (k, v) in headers {
         req = req.header(k, v);
@@ -658,8 +679,14 @@ async fn send_webdav_once(
     }
     let res = req.send().await?;
     let status = res.status().as_u16();
+    let etag = res
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
     let text = res.text().await.unwrap_or_default();
-    Ok((status, text))
+    Ok((status, text, etag))
 }
 
 #[tauri::command]
@@ -677,6 +704,7 @@ pub async fn webdav_request(
             body: String::new(),
             error: Some("WebDAV 服务器地址必须以 http:// 或 https:// 开头".to_string()),
             used_direct_fallback: false,
+            etag: None,
         });
     }
 
@@ -688,6 +716,7 @@ pub async fn webdav_request(
                 body: String::new(),
                 error: Some(format!("不支持的 HTTP 方法 {method}: {e}")),
                 used_direct_fallback: false,
+                etag: None,
             })
         }
     };
@@ -709,16 +738,18 @@ pub async fn webdav_request(
                 body: String::new(),
                 error: Some(e),
                 used_direct_fallback: false,
+                etag: None,
             })
         }
     };
 
     match send_webdav_once(&client, req_method.clone(), &url, &headers, body.as_deref()).await {
-        Ok((status, text)) => Ok(HttpResponsePayload {
+        Ok((status, text, etag)) => Ok(HttpResponsePayload {
             status,
             body: text,
             error: None,
             used_direct_fallback: false,
+            etag,
         }),
         Err(first_err) => {
             // In "auto" mode, if the system proxy blocked/refused/timed out the WebDAV request,
@@ -734,12 +765,13 @@ pub async fn webdav_request(
                     )
                     .await
                     {
-                        Ok((status, text)) => {
+                        Ok((status, text, etag)) => {
                             return Ok(HttpResponsePayload {
                                 status,
                                 body: text,
                                 error: None,
                                 used_direct_fallback: true,
+                                etag,
                             });
                         }
                         Err(direct_err) => {
@@ -752,6 +784,7 @@ pub async fn webdav_request(
                                     format_reqwest_error(&direct_err)
                                 )),
                                 used_direct_fallback: false,
+                                etag: None,
                             });
                         }
                     }
@@ -763,6 +796,7 @@ pub async fn webdav_request(
                 body: String::new(),
                 error: Some(format_reqwest_error(&first_err)),
                 used_direct_fallback: false,
+                etag: None,
             })
         }
     }

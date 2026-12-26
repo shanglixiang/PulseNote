@@ -207,6 +207,8 @@ export interface AppSettings {
   accentTheme: AccentTheme;
   launchAtLogin: boolean;
   showMenuBarCount: boolean;
+  globalQuickCaptureEnabled: boolean;
+  globalQuickCaptureShortcut: string;
 
   // Custom views, tag groups & todo card background tinting
   enabledCalendarViews: CalendarViewMode[];
@@ -264,6 +266,8 @@ export function defaultSettings(): AppSettings {
     accentTheme: 'indigo',
     launchAtLogin: false,
     showMenuBarCount: true,
+    globalQuickCaptureEnabled: true,
+    globalQuickCaptureShortcut: '',
 
     enabledCalendarViews: ['month', 'week', 'day'],
     defaultCalendarView: 'month',
@@ -560,5 +564,11 @@ export function normalizeSettings(raw: unknown): AppSettings {
     merged.webDAVProxyMode = 'auto';
   }
   merged.webDAVProxyURL = typeof merged.webDAVProxyURL === 'string' ? merged.webDAVProxyURL.trim() : '';
+  merged.globalQuickCaptureEnabled =
+    typeof merged.globalQuickCaptureEnabled === 'boolean' ? merged.globalQuickCaptureEnabled : true;
+  merged.globalQuickCaptureShortcut =
+    typeof merged.globalQuickCaptureShortcut === 'string'
+      ? merged.globalQuickCaptureShortcut.trim()
+      : '';
   return merged;
 }

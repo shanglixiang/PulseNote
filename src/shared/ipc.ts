@@ -71,6 +71,13 @@ export interface PulseNoteAPI {
   onNavigateMain(cb: (payload: { section?: string; todoId?: string }) => void): () => void;
   onTriggerMorningBriefing(cb: () => void): () => void;
   hideTrayWindow(): Promise<void>;
+  openQuickCapture(): Promise<void>;
+  hideQuickCapture(): Promise<void>;
+  onQuickCaptureOpened(cb: () => void): () => void;
+  setGlobalQuickCaptureShortcut(payload: {
+    enabled: boolean;
+    shortcut: string;
+  }): Promise<{ ok: boolean; shortcut?: string; error?: string }>;
   setLaunchAtLogin(enabled: boolean): Promise<boolean>;
   quitApp(): Promise<void>;
 

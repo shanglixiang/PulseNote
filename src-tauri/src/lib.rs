@@ -1,3 +1,4 @@
+mod secrets;
 mod storage;
 mod updater;
 
@@ -17,6 +18,8 @@ use tauri::{
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -29,6 +32,7 @@ pub struct AppLifecycleState {
     pub is_quitting: AtomicBool,
     pub pending_alerts: Mutex<HashMap<String, Value>>,
     pub alert_order: Mutex<Vec<String>>,
+    pub active_quick_shortcut: Mutex<Option<String>>,
 }
 
 impl Default for AppLifecycleState {
@@ -37,7 +41,19 @@ impl Default for AppLifecycleState {
             is_quitting: AtomicBool::new(false),
             pending_alerts: Mutex::new(HashMap::new()),
             alert_order: Mutex::new(Vec::new()),
+            active_quick_shortcut: Mutex::new(None),
         }
+    }
+}
+
+fn default_quick_capture_shortcut() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "Alt+Space"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Ctrl+Alt+Space"
     }
 }
 
@@ -240,6 +256,154 @@ fn position_tray_window(app: &AppHandle, win: &tauri::WebviewWindow, icon_rect: 
     }
 
     let _ = win.set_position(LogicalPosition::new(x, y));
+}
+
+fn position_quick_capture_window(app: &AppHandle, win: &tauri::WebviewWindow) {
+    let win_w = 600.0;
+    let win_h = 248.0;
+    let (wa_x, wa_y, wa_w, wa_h) = if let Some(monitor) = active_monitor_for_alerts(app) {
+        let scale = monitor.scale_factor();
+        let wa = monitor.work_area();
+        (
+            wa.position.x as f64 / scale,
+            wa.position.y as f64 / scale,
+            wa.size.width as f64 / scale,
+            wa.size.height as f64 / scale,
+        )
+    } else {
+        (0.0, 28.0, 1440.0, 860.0)
+    };
+
+    let x = (wa_x + (wa_w - win_w) / 2.0).clamp(wa_x + 12.0, (wa_x + wa_w - win_w - 12.0).max(wa_x + 12.0));
+    let ideal_y = wa_y + (wa_h * 0.21).clamp(48.0, 210.0);
+    let y = ideal_y.clamp(wa_y + 12.0, (wa_y + wa_h - win_h - 12.0).max(wa_y + 12.0));
+    let _ = win.set_position(LogicalPosition::new(x, y));
+}
+
+#[cfg(target_os = "macos")]
+fn configure_quick_capture_macos(app: &AppHandle, win: &tauri::WebviewWindow) {
+    let win_clone = win.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Ok(ns_win_ptr) = win_clone.ns_window() {
+            if ns_win_ptr.is_null() {
+                return;
+            }
+            unsafe {
+                use objc2_app_kit::{NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior};
+                let ns_window = &*(ns_win_ptr as *const NSWindow);
+                ns_window.setLevel(NSStatusWindowLevel);
+                ns_window.setCollectionBehavior(
+                    NSWindowCollectionBehavior::MoveToActiveSpace
+                        | NSWindowCollectionBehavior::FullScreenAuxiliary
+                        | NSWindowCollectionBehavior::IgnoresCycle,
+                );
+            }
+        }
+    });
+}
+
+fn show_quick_capture_window(app: &AppHandle, toggle: bool) {
+    if let Some(tray) = app.get_webview_window("tray") {
+        let _ = tray.hide();
+    }
+
+    if let Some(win) = app.get_webview_window("quick-capture") {
+        if toggle && win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+            return;
+        }
+        position_quick_capture_window(app, &win);
+        #[cfg(target_os = "macos")]
+        configure_quick_capture_macos(app, &win);
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = app.emit_to("quick-capture", "quick-capture:opened", ());
+        return;
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        "quick-capture",
+        WebviewUrl::App("index.html#quick-capture".into()),
+    )
+    .title("轻笺速记")
+    .inner_size(600.0, 248.0)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .always_on_top(true)
+    .skip_taskbar(!cfg!(target_os = "macos"))
+    .visible(false);
+    #[cfg(target_os = "macos")]
+    let builder = builder.accept_first_mouse(true);
+
+    if let Ok(win) = builder.build() {
+        let win_clone = win.clone();
+        win.on_window_event(move |event| {
+            if let WindowEvent::Focused(false) = event {
+                let _ = win_clone.hide();
+            }
+        });
+        position_quick_capture_window(app, &win);
+        #[cfg(target_os = "macos")]
+        configure_quick_capture_macos(app, &win);
+        let _ = win.show();
+        let _ = win.set_focus();
+        let _ = app.emit_to("quick-capture", "quick-capture:opened", ());
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn apply_global_quick_capture_shortcut(
+    app: &AppHandle,
+    enabled: bool,
+    raw_shortcut: &str,
+) -> Result<String, String> {
+    let gs = app.global_shortcut();
+    let _ = gs.unregister_all();
+
+    if let Ok(mut slot) = app.state::<AppLifecycleState>().active_quick_shortcut.lock() {
+        *slot = None;
+    }
+
+    if !enabled {
+        return Ok(String::new());
+    }
+
+    let effective = {
+        let trimmed = raw_shortcut.trim();
+        if trimmed.is_empty() {
+            default_quick_capture_shortcut().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    };
+
+    gs.on_shortcut(effective.as_str(), move |app_handle, _shortcut, event| {
+        if event.state() == ShortcutState::Pressed {
+            show_quick_capture_window(app_handle, true);
+        }
+    })
+    .map_err(|e| {
+        format!(
+            "全局快捷键「{effective}」注册失败（可能与其他软件冲突或格式无效）：{e}"
+        )
+    })?;
+
+    if let Ok(mut slot) = app.state::<AppLifecycleState>().active_quick_shortcut.lock() {
+        *slot = Some(effective.clone());
+    }
+    Ok(effective)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn apply_global_quick_capture_shortcut(
+    _app: &AppHandle,
+    _enabled: bool,
+    _raw_shortcut: &str,
+) -> Result<String, String> {
+    Ok(String::new())
 }
 
 fn reposition_alert_windows(app: &AppHandle, state: &AppLifecycleState) {
@@ -569,7 +733,7 @@ fn update_tray_badge(app: AppHandle, count: u32, show_count: bool) {
 
 #[tauri::command]
 fn broadcast_state_update(app: AppHandle, sender_label: String, payload: Value) {
-    for target in ["main", "tray"] {
+    for target in ["main", "tray", "quick-capture"] {
         if target == sender_label {
             continue;
         }
@@ -584,6 +748,9 @@ fn show_main_window(app: AppHandle, navigate: Option<NavigatePayload>) {
     if let Some(tray) = app.get_webview_window("tray") {
         let _ = tray.hide();
     }
+    if let Some(qc) = app.get_webview_window("quick-capture") {
+        let _ = qc.hide();
+    }
     show_or_focus_main(&app, navigate);
 }
 
@@ -592,6 +759,27 @@ fn hide_tray_window(app: AppHandle) {
     if let Some(tray) = app.get_webview_window("tray") {
         let _ = tray.hide();
     }
+}
+
+#[tauri::command]
+fn open_quick_capture(app: AppHandle) {
+    show_quick_capture_window(&app, false);
+}
+
+#[tauri::command]
+fn hide_quick_capture(app: AppHandle) {
+    if let Some(qc) = app.get_webview_window("quick-capture") {
+        let _ = qc.hide();
+    }
+}
+
+#[tauri::command]
+fn set_global_quick_capture_shortcut(
+    app: AppHandle,
+    enabled: bool,
+    shortcut: String,
+) -> Result<String, String> {
+    apply_global_quick_capture_shortcut(&app, enabled, &shortcut)
 }
 
 #[tauri::command]
@@ -623,6 +811,7 @@ fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
     let open_main = MenuItemBuilder::with_id("menu_open_main", "打开主窗口")
         .accelerator("Cmd+1")
         .build(app)?;
+    let quick_cap = MenuItemBuilder::with_id("menu_quick_capture", "悬浮速记条").build(app)?;
 
     let app_sub = SubmenuBuilder::new(app, "轻笺 PulseNote")
         .item(&PredefinedMenuItem::about(app, Some("关于轻笺 PulseNote"), None)?)
@@ -639,6 +828,7 @@ fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
 
     let file_sub = SubmenuBuilder::new(app, "文件")
         .item(&open_main)
+        .item(&quick_cap)
         .separator()
         .item(&PredefinedMenuItem::close_window(app, Some("关闭窗口"))?)
         .build()?;
@@ -671,6 +861,7 @@ fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
     app.set_menu(menu)?;
     app.on_menu_event(|app_handle, event| match event.id().as_ref() {
         "menu_open_main" => show_or_focus_main(app_handle, None),
+        "menu_quick_capture" => show_quick_capture_window(app_handle, false),
         "menu_check_updates" => {
             show_or_focus_main(app_handle, None);
             let _ = app_handle.emit_to("main", "app:openUpdateCheck", ());
@@ -687,13 +878,14 @@ fn setup_macos_menu(app: &AppHandle) -> tauri::Result<()> {
 }
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let quick_capture = MenuItemBuilder::with_id("tray_quick_capture", "呼出悬浮速记条").build(app)?;
     let open_main = MenuItemBuilder::with_id("tray_open_main", "打开轻笺主窗口").build(app)?;
     let morning = MenuItemBuilder::with_id("tray_morning", "立即预览早间待办简报").build(app)?;
     let updates = MenuItemBuilder::with_id("tray_check_updates", "检查新版本更新...").build(app)?;
     let quit = MenuItemBuilder::with_id("tray_quit", "退出轻笺").build(app)?;
 
     let tray_menu = MenuBuilder::new(app)
-        .items(&[&open_main, &morning, &updates])
+        .items(&[&quick_capture, &open_main, &morning, &updates])
         .separator()
         .item(&quit)
         .build()?;
@@ -721,6 +913,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         .menu(&tray_menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app_handle, event| match event.id().as_ref() {
+            "tray_quick_capture" => show_quick_capture_window(app_handle, false),
             "tray_open_main" => show_or_focus_main(app_handle, None),
             "tray_morning" => {
                 let _ = app_handle.emit_to("main", "app:triggerMorningBriefing", ());
@@ -756,6 +949,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(AppLifecycleState::default())
+        .manage(secrets::SecretState::default())
         .manage(storage::StorageState::default())
         .manage(updater::UpdaterState::default())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -768,6 +962,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![]),
         ))
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle();
 
@@ -778,6 +973,26 @@ pub fn run() {
             }
 
             let _ = setup_tray(handle);
+
+            // Register global quick-capture shortcut immediately from saved settings (default enabled)
+            let (qc_enabled, qc_shortcut) = storage::default_data_dir(handle)
+                .ok()
+                .and_then(|dir| std::fs::read_to_string(dir.join("settings.json")).ok())
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                .map(|v| {
+                    let en = v
+                        .get("globalQuickCaptureEnabled")
+                        .and_then(|x| x.as_bool())
+                        .unwrap_or(true);
+                    let sc = v
+                        .get("globalQuickCaptureShortcut")
+                        .and_then(|x| x.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    (en, sc)
+                })
+                .unwrap_or((true, String::new()));
+            let _ = apply_global_quick_capture_shortcut(handle, qc_enabled, &qc_shortcut);
 
             // Hide main window to tray instead of quitting unless user explicitly chose Quit
             if let Some(main_win) = app.get_webview_window("main") {
@@ -839,6 +1054,9 @@ pub fn run() {
             broadcast_state_update,
             show_main_window,
             hide_tray_window,
+            open_quick_capture,
+            hide_quick_capture,
+            set_global_quick_capture_shortcut,
             set_launch_at_login,
             quit_app,
         ])

@@ -1,9 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { Check, ExternalLink, Plus, Power, RefreshCw, RotateCcw } from 'lucide-react';
+import { Calendar, Check, ExternalLink, Plus, Power, RefreshCw, RotateCcw, X } from 'lucide-react';
 import { PRIORITY_META, PriorityLevel } from '../shared/types';
 import { dayKey, weekKey } from '../shared/dateHelpers';
-import { parseQuickInput } from '../shared/typoraParser';
+import {
+  describeQuickSchedule,
+  parseQuickCapture,
+  resolveQuickSchedule
+} from '../shared/nlpDate';
 import {
   filterTrayPendingTodos,
   resolveTrayQuickAddDefaults,
@@ -27,6 +31,7 @@ export const TrayPopoverApp: React.FC = () => {
     triggerWebDAVSync,
     isSyncing,
     toastMessage,
+    showToast,
     quitAppSafely,
     settings
   } = useApp();
@@ -50,6 +55,26 @@ export const TrayPopoverApp: React.FC = () => {
   const [title, setTitle] = useState('');
   const [scopeFilter, setScopeFilter] = useState<TrayScopeFilter>('all');
   const [priorityFilter, setPriorityFilter] = useState<TrayPriorityFilter>('all');
+  const [ignoreParsedDate, setIgnoreParsedDate] = useState(false);
+
+  useEffect(() => {
+    if (!title.trim() && ignoreParsedDate) {
+      setIgnoreParsedDate(false);
+    }
+  }, [title, ignoreParsedDate]);
+
+  const liveParsed = useMemo(() => {
+    const { priority } = resolveTrayQuickAddDefaults(scopeFilter, priorityFilter);
+    return parseQuickCapture(title, priority, {
+      now: clockNow,
+      disableDate: ignoreParsedDate
+    });
+  }, [title, scopeFilter, priorityFilter, clockNow, ignoreParsedDate]);
+
+  const schedulePreview = useMemo(() => {
+    if (!liveParsed.dateResult) return null;
+    return describeQuickSchedule(liveParsed.dateResult, clockNow);
+  }, [liveParsed, clockNow]);
 
   const todayStr = dayKey(clockNow);
   const currentWk = weekKey(clockNow);
@@ -69,17 +94,61 @@ export const TrayPopoverApp: React.FC = () => {
   const handleQuickAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) return;
+    const now = new Date();
     const { scope, priority } = resolveTrayQuickAddDefaults(scopeFilter, priorityFilter);
-    const parsed = parseQuickInput(title, priority);
+    const parsed = parseQuickCapture(title, priority, { now, disableDate: ignoreParsedDate });
     if (!parsed.title) return;
+
+    const schedule =
+      parsed.hasSchedule && parsed.dateResult
+        ? resolveQuickSchedule(parsed.dateResult, now)
+        : { targetDate: now, dueDate: null, exactRemindAt: null };
+    const effectiveTargetDate = scope === 'weekly' ? now : schedule.targetDate;
+    const dueDate = schedule.dueDate;
+
+    let reminder = null;
+    if (schedule.exactRemindAt && schedule.exactRemindAt.getTime() > now.getTime()) {
+      reminder = {
+        isEnabled: true,
+        remindAt: schedule.exactRemindAt.toISOString(),
+        repeatRule: 'none' as const,
+        useStrongAlert: true,
+        snoozedUntil: null,
+        lastTriggeredAt: null
+      };
+    } else if (dueDate && dueDate.getTime() > now.getTime()) {
+      const msUntilDue = dueDate.getTime() - now.getTime();
+      const remindMs =
+        msUntilDue > 35 * 60_000
+          ? dueDate.getTime() - 30 * 60_000
+          : msUntilDue > 10 * 60_000
+            ? dueDate.getTime() - 5 * 60_000
+            : dueDate.getTime();
+      reminder = {
+        isEnabled: true,
+        remindAt: new Date(Math.max(now.getTime() + 60_000, remindMs)).toISOString(),
+        repeatRule: 'none' as const,
+        useStrongAlert: parsed.priority >= 2 || settings.importantDefaultStrongAlert,
+        snoozedUntil: null,
+        lastTriggeredAt: null
+      };
+    }
+
     addTodo({
       title: parsed.title,
       scope,
-      targetDate: new Date(),
+      targetDate: effectiveTargetDate,
       priority: parsed.priority,
-      tags: parsed.tags
+      tags: parsed.tags,
+      dueDate,
+      reminder
     });
+
+    if (scope === 'daily' && dayKey(effectiveTargetDate) !== dayKey(now)) {
+      showToast(`已添加到 ${dayKey(effectiveTargetDate)}：${parsed.title}`);
+    }
     setTitle('');
+    setIgnoreParsedDate(false);
   };
 
   const resetFilters = () => {
@@ -89,10 +158,10 @@ export const TrayPopoverApp: React.FC = () => {
 
   const inputPlaceholder =
     scopeFilter === 'daily'
-      ? '快速记今日待办（支持 #标签 !紧急）...'
+      ? '快速记今日待办（支持 明天3点 #标签 !紧急）...'
       : scopeFilter === 'weekly'
-        ? '快速记本周重点（支持 #标签 !紧急）...'
-        : '快速记待办（支持 #标签 !紧急）...';
+        ? '快速记本周重点（支持 周五前 #标签 !紧急）...'
+        : '快速记待办（支持 明天下午3点 #标签 !紧急）...';
 
   return (
     <div className="tray-popover-wrap">
@@ -143,6 +212,22 @@ export const TrayPopoverApp: React.FC = () => {
             <Plus size={15} />
           </button>
         </div>
+        {schedulePreview && liveParsed.dateResult && (
+          <div className="nlp-preview-row" style={{ marginTop: 0 }}>
+            <span className="nlp-chip">
+              <Calendar size={11} />
+              <span>{schedulePreview}</span>
+              <button
+                type="button"
+                className="nlp-chip-close"
+                onClick={() => setIgnoreParsedDate(true)}
+                title="忽略识别的时间"
+              >
+                <X size={10} />
+              </button>
+            </span>
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
           <select
             className={`chip-select${scopeFilter !== 'all' ? ' active' : ''}`}

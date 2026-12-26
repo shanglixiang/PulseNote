@@ -18,7 +18,7 @@ import {
   renderWeeklyTodosMarkdown
 } from '../shared/typoraParser';
 import { dayKey, weekKey } from '../shared/dateHelpers';
-import { mergeSnapshots } from '../shared/merge';
+import { syncSnapshotWithRemote } from '../shared/webdavSync';
 import {
   GITHUB_LATEST_RELEASE_API,
   GITHUB_RELEASES_URL,
@@ -158,6 +158,7 @@ interface HttpResponsePayload {
   body: string;
   error?: string | null;
   usedDirectFallback?: boolean;
+  etag?: string | null;
 }
 
 function buildWebDAVPaths(settings: AppSettings): {
@@ -444,7 +445,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, folderUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.3'
+          'User-Agent': 'PulseNote-Desktop/1.4'
         };
         const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' }, settings);
         if (![200, 204, 207].includes(res.status)) {
@@ -472,31 +473,24 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, fileUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.3'
+          'User-Agent': 'PulseNote-Desktop/1.4'
         };
         await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers, settings);
 
-        const getRes = await webdavFetch('GET', fileUrl, headers, settings);
-        let merged = localSnapshot;
-        if (getRes.status === 200 && getRes.body.trim()) {
-          const parsed = normalizeWorkspaceSnapshot(JSON.parse(getRes.body));
-          if (parsed) {
-            merged = mergeSnapshots(localSnapshot, parsed);
-          }
-        } else if (getRes.status !== 200 && getRes.status !== 404) {
-          return { ok: false, message: friendlyHttpError(getRes.status, fileUrl) };
-        }
-
-        const putRes = await webdavFetch(
-          'PUT',
-          fileUrl,
-          { ...headers, 'Content-Type': 'application/json; charset=utf-8' },
-          settings,
-          JSON.stringify(merged, null, 2)
+        const result = await syncSnapshotWithRemote(localSnapshot, (method, extraHeaders, body) =>
+          webdavFetch(method, fileUrl, { ...headers, ...extraHeaders }, settings, body)
         );
-        if (![200, 201, 204].includes(putRes.status)) {
-          return { ok: false, message: friendlyHttpError(putRes.status, fileUrl) };
+        if (!result.ok) {
+          return {
+            ok: false,
+            message:
+              result.message ??
+              (result.status !== undefined
+                ? friendlyHttpError(result.status, fileUrl)
+                : '同步失败（未知错误）')
+          };
         }
+        const merged = result.merged;
         const activeTodos = merged.todos.filter((t) => !t.isDeleted).length;
         const activeNotes = merged.notes.filter((n) => !n.isDeleted).length;
         return {
@@ -555,6 +549,27 @@ export function installTauriBridge(): void {
       createWindowListener<unknown>('app:triggerMorningBriefing', () => cb()),
 
     hideTrayWindow: () => invoke<void>('hide_tray_window'),
+
+    openQuickCapture: () => invoke<void>('open_quick_capture'),
+
+    hideQuickCapture: () => invoke<void>('hide_quick_capture'),
+
+    onQuickCaptureOpened: (cb) => createWindowListener<unknown>('quick-capture:opened', () => cb()),
+
+    async setGlobalQuickCaptureShortcut({ enabled, shortcut }) {
+      try {
+        const applied = await invoke<string>('set_global_quick_capture_shortcut', {
+          enabled,
+          shortcut
+        });
+        return { ok: true, shortcut: applied };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    },
 
     setLaunchAtLogin: (enabled) => invoke<boolean>('set_launch_at_login', { enabled }),
 
