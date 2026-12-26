@@ -37,7 +37,16 @@ export const EDITABLE_SETTINGS_KEYS = [
   'achievementToastsEnabled',
   'showHomeAchievementStrip',
   'autoCheckUpdates',
-  'updateMirrorPrefix'
+  'updateMirrorPrefix',
+  'aiEnabled',
+  'aiProviderPreset',
+  'aiBaseURL',
+  'aiModel',
+  'aiApiKey',
+  'aiDefaultStyle',
+  'aiCustomPrompt',
+  'defaultReportTemplate',
+  'customReportTemplate'
 ] as const satisfies ReadonlyArray<keyof AppSettings>;
 
 export const SYNC_SETTINGS_KEYS = [
@@ -62,7 +71,10 @@ function normalizeValueForCompare(key: keyof AppSettings, value: unknown): unkno
     key === 'webDAVPassword' ||
     key === 'webDAVProxyURL' ||
     key === 'globalQuickCaptureShortcut' ||
-    key === 'updateMirrorPrefix'
+    key === 'updateMirrorPrefix' ||
+    key === 'aiBaseURL' ||
+    key === 'aiModel' ||
+    key === 'aiApiKey'
   ) {
     return typeof value === 'string' ? value.trim() : '';
   }
@@ -104,7 +116,10 @@ export function sanitizeSettingsDraft(draft: AppSettings): Partial<AppSettings> 
       key === 'webDAVPassword' ||
       key === 'webDAVProxyURL' ||
       key === 'globalQuickCaptureShortcut' ||
-      key === 'updateMirrorPrefix'
+      key === 'updateMirrorPrefix' ||
+      key === 'aiBaseURL' ||
+      key === 'aiModel' ||
+      key === 'aiApiKey'
     ) {
       patch[key] = (typeof raw === 'string' ? raw.trim() : '') as never;
     } else if (key === 'webDAVRemoteFolder') {

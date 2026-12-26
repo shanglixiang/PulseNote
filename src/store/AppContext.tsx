@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import {
   AchievementCounters,
   AchievementState,
+  AIReportStyle,
   AppSettings,
   ArchiveWeekInfo,
   CustomDayMark,
@@ -13,6 +14,7 @@ import {
   ReminderAlertPayload,
   ReminderConfig,
   RepeatRule,
+  ReportTemplateId,
   TagItem,
   TaskScope,
   TodoItem,
@@ -56,11 +58,17 @@ import {
   getEffectiveReminderISO
 } from '../shared/reminderEngine';
 import { generateWeeklySummary } from '../shared/summary';
+import {
+  buildAIReportMessages,
+  collectPeriodReportData,
+  PeriodReportData,
+  renderReportFromTemplate
+} from '../shared/reportEngine';
 import { AlertAction } from '../shared/ipc';
 import { UpdateCheckResult, UpdateDownloadProgress } from '../shared/semver';
 import { ConfirmDialogOptions } from '../components/ConfirmDialog';
 
-export type SettingsTabId = 'reminders' | 'views' | 'sync' | 'typora' | 'appearance' | 'about';
+export type SettingsTabId = 'reminders' | 'views' | 'ai' | 'sync' | 'typora' | 'appearance' | 'about';
 
 export interface AchievementUnlockNotice {
   id: string;
@@ -176,7 +184,13 @@ interface AppContextValue {
   upsertDailyLog: (date: Date, content: string) => void;
   weeklySummaryFor: (wk: string) => WorkNote | undefined;
   upsertWeeklySummary: (wk: string, content: string) => void;
-  generateSmartWeeklySummary: (anchorDate: Date) => string;
+  generateSmartWeeklySummary: (anchorDate: Date, templateId?: ReportTemplateId) => string;
+  polishReportWithAI: (
+    data: PeriodReportData,
+    draftMarkdown: string,
+    style?: AIReportStyle
+  ) => Promise<{ ok: boolean; content?: string; model?: string; needsConfig?: boolean; error?: string }>;
+  saveReportAsQuickNote: (title: string, content: string, tags?: string[]) => WorkNote;
   addQuickNote: (title: string, tags?: string[]) => WorkNote;
   updateNote: (id: string, patch: Partial<WorkNote>) => void;
   deleteNote: (id: string) => void;
@@ -1303,15 +1317,125 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   }, []);
 
   const generateSmartWeeklySummary = useCallback(
-    (anchorDate: Date) => {
+    (anchorDate: Date, templateId?: ReportTemplateId) => {
       const wk = weekKey(anchorDate);
-      const md = generateWeeklySummary(anchorDate, stateRef.current.todos, stateRef.current.notes);
+      const effectiveTpl = templateId ?? stateRef.current.settings.defaultReportTemplate ?? 'standard';
+      const md =
+        effectiveTpl === 'standard'
+          ? generateWeeklySummary(anchorDate, stateRef.current.todos, stateRef.current.notes)
+          : renderReportFromTemplate(
+              collectPeriodReportData(
+                { kind: 'weekly', anchorDate },
+                stateRef.current.todos,
+                stateRef.current.notes
+              ),
+              effectiveTpl,
+              stateRef.current.settings.customReportTemplate
+            );
       upsertWeeklySummary(wk, md);
       bumpAchievementCounter('smartSummariesGenerated');
       showToast(`已生成 ${wk} 智能周总结`);
       return md;
     },
     [upsertWeeklySummary, bumpAchievementCounter, showToast]
+  );
+
+  const polishReportWithAI = useCallback(
+    async (
+      data: PeriodReportData,
+      draftMarkdown: string,
+      style?: AIReportStyle
+    ): Promise<{
+      ok: boolean;
+      content?: string;
+      model?: string;
+      needsConfig?: boolean;
+      error?: string;
+    }> => {
+      const curSettings = stateRef.current.settings;
+      const isLocalOrCustom =
+        curSettings.aiProviderPreset === 'ollama' ||
+        curSettings.aiProviderPreset === 'custom' ||
+        /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(curSettings.aiBaseURL.trim());
+
+      if (
+        !curSettings.aiEnabled ||
+        !curSettings.aiBaseURL.trim() ||
+        !curSettings.aiModel.trim() ||
+        (!isLocalOrCustom && !curSettings.aiApiKey.trim())
+      ) {
+        openSettingsTab('ai');
+        showToast('请先配置并开启 AI 助手（支持 DeepSeek、通义千问或本地 Ollama）');
+        return { ok: false, needsConfig: true, error: '尚未配置 AI 模型参数' };
+      }
+
+      const effectiveStyle = style ?? curSettings.aiDefaultStyle ?? 'polish';
+      const { system, user } = buildAIReportMessages(
+        data,
+        draftMarkdown,
+        effectiveStyle,
+        curSettings.aiCustomPrompt
+      );
+      const res = await window.pulseNote.aiComplete({
+        settings: curSettings,
+        systemPrompt: system,
+        userPrompt: user,
+        temperature: 0.35
+      });
+
+      if (!res.ok) {
+        const errMsg = res.error || 'AI 润色失败';
+        showToast(`AI 润色失败：${errMsg}`);
+        return { ok: false, error: errMsg };
+      }
+
+      bumpAchievementCounter('smartSummariesGenerated');
+      showToast(`AI 润色完成（${res.model || curSettings.aiModel}）`);
+      return { ok: true, content: res.content, model: res.model };
+    },
+    [openSettingsTab, showToast, bumpAchievementCounter]
+  );
+
+  const saveReportAsQuickNote = useCallback(
+    (title: string, content: string, noteTags: string[] = ['报告总结']) => {
+      const cleanTitle = title.trim() || '周期工作总结';
+      const nowISO = new Date().toISOString();
+      noteTags.forEach((t) => ensureTag(t));
+      const existing = stateRef.current.notes.find(
+        (n) => !n.isDeleted && n.kind === 'quickNote' && n.title === cleanTitle
+      );
+      if (existing) {
+        const updated: WorkNote = {
+          ...existing,
+          content,
+          tags: [...new Set([...existing.tags, ...noteTags])],
+          updatedAt: nowISO
+        };
+        const nextNotes = stateRef.current.notes.map((n) => (n.id === existing.id ? updated : n));
+        stateRef.current.notes = nextNotes;
+        setNotes(nextNotes);
+        showToast(`已更新便签库中的「${cleanTitle}」`);
+        return updated;
+      }
+      const note: WorkNote = {
+        id: crypto.randomUUID(),
+        kind: 'quickNote',
+        title: cleanTitle,
+        content,
+        dateKey: dayKey(new Date()),
+        tags: noteTags,
+        isPinned: false,
+        createdAt: nowISO,
+        updatedAt: nowISO,
+        isDeleted: false
+      };
+      const nextNotes = [note, ...stateRef.current.notes];
+      stateRef.current.notes = nextNotes;
+      setNotes(nextNotes);
+      showToast(`已保存到标签便签库：「${cleanTitle}」`);
+      return note;
+    },
+    [ensureTag, showToast]
   );
 
   const addQuickNote = useCallback(
@@ -2415,6 +2539,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     weeklySummaryFor,
     upsertWeeklySummary,
     generateSmartWeeklySummary,
+    polishReportWithAI,
+    saveReportAsQuickNote,
     addQuickNote,
     updateNote,
     deleteNote,

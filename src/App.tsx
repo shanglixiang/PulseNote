@@ -634,7 +634,7 @@ const MainWorkspaceShell: React.FC = () => {
               }}
             >
               <Archive size={15} />
-              <span className="nav-item-label">历史周报归档</span>
+              <span className="nav-item-label">归档与总结中心</span>
               <span className="nav-badge">{archiveWeeks.length}</span>
             </button>
           )}

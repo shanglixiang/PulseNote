@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { AlertAction, PulseNoteAPI } from '../shared/ipc';
+import { AICompletionResult, AlertAction, PulseNoteAPI } from '../shared/ipc';
 import {
   AppSettings,
   TodoItem,
@@ -445,7 +445,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, folderUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.4'
+          'User-Agent': 'PulseNote-Desktop/1.5'
         };
         const res = await webdavFetch('PROPFIND', baseUrl, { ...headers, Depth: '0' }, settings);
         if (![200, 204, 207].includes(res.status)) {
@@ -473,7 +473,7 @@ export function installTauriBridge(): void {
         const { baseUrl, folderSegments, fileUrl } = buildWebDAVPaths(settings);
         const headers = {
           Authorization: `Basic ${encodeBase64Utf8(`${user}:${pass}`)}`,
-          'User-Agent': 'PulseNote-Desktop/1.4'
+          'User-Agent': 'PulseNote-Desktop/1.5'
         };
         await ensureRemoteWebDAVFolder(baseUrl, folderSegments, headers, settings);
 
@@ -503,6 +503,60 @@ export function installTauriBridge(): void {
           ok: false,
           message: err instanceof Error ? err.message : `同步异常：${String(err)}`
         };
+      }
+    },
+
+    async aiComplete({ settings, systemPrompt, userPrompt, temperature }) {
+      try {
+        return await invoke<AICompletionResult>('ai_chat_completion', {
+          baseUrl: settings.aiBaseURL.trim(),
+          apiKey: settings.aiApiKey.trim(),
+          model: settings.aiModel.trim(),
+          systemPrompt,
+          userPrompt,
+          temperature: temperature ?? 0.4,
+          proxyMode: settings.webDAVProxyMode || 'auto',
+          proxyUrl: settings.webDAVProxyURL?.trim() || null
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          content: '',
+          model: settings.aiModel,
+          error: err instanceof Error ? err.message : String(err)
+        };
+      }
+    },
+
+    async aiTestConnection(settings) {
+      const res = await api.aiComplete({
+        settings,
+        systemPrompt: '你是连接检测助手，请仅回复「连接正常」。',
+        userPrompt: '测试连接',
+        temperature: 0
+      });
+      if (!res.ok) {
+        return { ok: false, message: res.error || 'AI 连接失败' };
+      }
+      const fallbackHint = res.usedDirectFallback ? '（已自动绕过系统代理直连）' : '';
+      return {
+        ok: true,
+        message: `连接成功！模型：${res.model || settings.aiModel}${fallbackHint}`
+      };
+    },
+
+    async exportSingleMarkdown({ defaultFileName, content }) {
+      try {
+        const folder = await api.pickFolder(`选择导出 ${defaultFileName} 的目录`);
+        if (!folder) return { ok: false, error: '已取消导出' };
+        const cleanName = sanitizeFileName(defaultFileName.replace(/\.md$/i, '')) + '.md';
+        const written = await invoke<string[]>('write_text_files', {
+          baseDir: folder,
+          files: [{ relPath: cleanName, content }]
+        });
+        return { ok: true, filePath: written[0] };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
       }
     },
 

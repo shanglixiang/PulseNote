@@ -1,3 +1,4 @@
+mod ai;
 mod secrets;
 mod storage;
 mod updater;
@@ -1036,6 +1037,7 @@ pub fn run() {
             storage::read_markdown_files,
             storage::write_text_files,
             storage::webdav_request,
+            ai::ai_chat_completion,
             updater::fetch_latest_github_release,
             updater::download_update_file,
             updater::cancel_update_download,

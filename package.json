@@ -1,7 +1,7 @@
 {
   "name": "pulsenote",
   "productName": "PulseNote",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "轻笺 PulseNote - 跨平台日周工作待办、周总结、日历回顾与智能提醒笔记软件",
   "author": "shanglixiang",
   "license": "MIT",
@@ -15,7 +15,7 @@
     "dev:web": "vite",
     "build:web": "vite build",
     "build": "npm run build:web",
-    "test": "tsx --test tests/core.test.ts tests/webdavSync.test.ts tests/nlpDate.test.ts tests/shortcut.test.ts",
+    "test": "tsx --test tests/core.test.ts tests/webdavSync.test.ts tests/nlpDate.test.ts tests/shortcut.test.ts tests/reportEngine.test.ts",
     "tauri": "tauri",
     "dist": "node scripts/build-dist.mjs",
     "dist:win": "node scripts/build-dist.mjs win",

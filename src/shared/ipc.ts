@@ -27,6 +27,16 @@ export interface FolderWorkspaceLoadResponse {
   loadError?: string | null;
 }
 
+export interface AICompletionResult {
+  ok: boolean;
+  content: string;
+  model: string;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  usedDirectFallback?: boolean;
+  error?: string | null;
+}
+
 export interface PulseNoteAPI {
   platform: string;
   loadWorkspace(): Promise<WorkspaceLoadResponse>;
@@ -55,6 +65,18 @@ export interface PulseNoteAPI {
     snapshot: WorkspaceSnapshot;
     settings: AppSettings;
   }): Promise<{ ok: boolean; merged?: WorkspaceSnapshot; message: string }>;
+
+  aiComplete(payload: {
+    settings: AppSettings;
+    systemPrompt: string;
+    userPrompt: string;
+    temperature?: number;
+  }): Promise<AICompletionResult>;
+  aiTestConnection(settings: AppSettings): Promise<{ ok: boolean; message: string }>;
+  exportSingleMarkdown(payload: {
+    defaultFileName: string;
+    content: string;
+  }): Promise<{ ok: boolean; filePath?: string; error?: string }>;
 
   showNotification(payload: { title: string; body: string; sound?: boolean }): Promise<void>;
   showFloatingAlert(payload: ReminderAlertPayload): Promise<void>;

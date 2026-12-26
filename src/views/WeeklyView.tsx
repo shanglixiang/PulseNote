@@ -1,15 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightCircle,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
+  ClipboardCopy,
   Download,
   Layers,
-  Sparkles
+  Loader2,
+  RotateCcw,
+  Sparkles,
+  Wand2
 } from 'lucide-react';
-import { WeeklyTabMode } from '../shared/types';
+import {
+  AI_REPORT_STYLES,
+  AIReportStyle,
+  REPORT_TEMPLATES,
+  ReportTemplateId,
+  WeeklyTabMode
+} from '../shared/types';
 import {
   addingWeeks,
   dayKey,
@@ -20,6 +31,11 @@ import {
   weekRangeText,
   weekdayShortName
 } from '../shared/dateHelpers';
+import {
+  collectPeriodReportData,
+  formatReportForIM,
+  renderReportFromTemplate
+} from '../shared/reportEngine';
 import { useApp } from '../store/AppContext';
 import { QuickAddBar } from '../components/QuickAddBar';
 import { TodoRow } from '../components/TodoRow';
@@ -38,13 +54,17 @@ export const WeeklyView: React.FC = () => {
     preferredWeeklyTab,
     setPreferredWeeklyTab,
     activeTodos,
+    activeNotes,
     settings,
     sortTodosForDashboard,
     weeklySummaryFor,
     upsertWeeklySummary,
     generateSmartWeeklySummary,
+    polishReportWithAI,
     rolloverWeekUnfinishedToNextWeek,
-    exportWeekMarkdown
+    exportWeekMarkdown,
+    openSettingsTab,
+    showToast
   } = useApp();
 
   const enabledTabs =
@@ -61,6 +81,21 @@ export const WeeklyView: React.FC = () => {
       : enabledTabs[0]
   );
   const [showDailyBreakdown, setShowDailyBreakdown] = useState(false);
+  const [templateId, setTemplateId] = useState<ReportTemplateId>(
+    settings.defaultReportTemplate || 'standard'
+  );
+  const [aiStyle, setAiStyle] = useState<AIReportStyle>(settings.aiDefaultStyle || 'polish');
+  const [aiPolishing, setAiPolishing] = useState(false);
+  const [preAiBackup, setPreAiBackup] = useState<{ wk: string; content: string } | null>(null);
+  const [copiedIM, setCopiedIM] = useState(false);
+
+  useEffect(() => {
+    setTemplateId(settings.defaultReportTemplate || 'standard');
+  }, [settings.defaultReportTemplate]);
+
+  useEffect(() => {
+    setAiStyle(settings.aiDefaultStyle || 'polish');
+  }, [settings.aiDefaultStyle]);
 
   useEffect(() => {
     if (preferredWeeklyTab && enabledTabs.includes(preferredWeeklyTab)) {
@@ -87,6 +122,40 @@ export const WeeklyView: React.FC = () => {
   const pendingWeekly = weekTodos.filter((t) => !t.isCompleted);
   const completedWeekly = weekTodos.filter((t) => t.isCompleted);
   const summaryContent = weeklySummaryFor(wk)?.content ?? '';
+
+  const handleAIPolishWeek = async () => {
+    if (aiPolishing) return;
+    const data = collectPeriodReportData({ kind: 'weekly', anchorDate: selectedWeekAnchor }, activeTodos, activeNotes);
+    const baseDraft =
+      summaryContent.trim() ||
+      renderReportFromTemplate(data, templateId, settings.customReportTemplate);
+
+    setAiPolishing(true);
+    try {
+      const res = await polishReportWithAI(data, baseDraft, aiStyle);
+      if (res.ok && res.content) {
+        setPreAiBackup({ wk, content: summaryContent });
+        upsertWeeklySummary(wk, res.content);
+      }
+    } finally {
+      setAiPolishing(false);
+    }
+  };
+
+  const handleCopyIM = async () => {
+    if (!summaryContent.trim()) {
+      showToast('周总结为空，请先点击「智能汇总」生成内容');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(formatReportForIM(summaryContent));
+      setCopiedIM(true);
+      showToast('已复制为飞书 / 钉钉易读格式');
+      window.setTimeout(() => setCopiedIM(false), 1800);
+    } catch {
+      showToast('复制失败，请手动复制文本');
+    }
+  };
 
   const dailyOfWeek = useMemo(() => {
     const days = daysOfWeek(selectedWeekAnchor);
@@ -196,21 +265,108 @@ export const WeeklyView: React.FC = () => {
   );
 
   const weeklySummaryPanel = (
-    <section className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-      <div className="section-header-row" style={{ marginBottom: 0 }}>
+    <section className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+      <div className="section-header-row" style={{ marginBottom: 0, flexWrap: 'wrap', gap: 8 }}>
         <div>
           <h2 className="section-title">{wk} 周总结</h2>
           <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
-            兼容 Typora 格式（导出为 {wk}周总结.md）
+            兼容 Typora 格式（{wk}周总结.md）
+            {settings.aiEnabled && settings.aiModel ? ` · AI 模型：${settings.aiModel}` : ''}
           </div>
         </div>
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          onClick={() => generateSmartWeeklySummary(selectedWeekAnchor)}
-        >
-          <Sparkles size={13} /> 智能汇总本周完成
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <select
+            className="chip-select"
+            value={templateId}
+            onChange={(e) => setTemplateId(e.target.value as ReportTemplateId)}
+            title="选择汇总模板"
+          >
+            {REPORT_TEMPLATES.map((tpl) => (
+              <option key={tpl.id} value={tpl.id}>
+                模板：{tpl.title}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => generateSmartWeeklySummary(selectedWeekAnchor, templateId)}
+          >
+            <Sparkles size={13} /> 汇总本周完成
+          </button>
+
+          <select
+            className="chip-select"
+            value={aiStyle}
+            onChange={(e) => setAiStyle(e.target.value as AIReportStyle)}
+            title="选择 AI 润色风格"
+          >
+            {AI_REPORT_STYLES.map((st) => (
+              <option key={st.id} value={st.id}>
+                风格：{st.title}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            disabled={aiPolishing}
+            onClick={() => void handleAIPolishWeek()}
+            title={
+              settings.aiEnabled
+                ? `使用 ${settings.aiModel || 'AI'} 润色当前周报`
+                : '点击前往配置 AI 模型（支持 DeepSeek / 通义 / 本地 Ollama）'
+            }
+          >
+            {aiPolishing ? (
+              <>
+                <Loader2 size={13} className="spin" /> AI 润色中...
+              </>
+            ) : (
+              <>
+                <Wand2 size={13} /> AI 润色
+              </>
+            )}
+          </button>
+
+          {preAiBackup && preAiBackup.wk === wk && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => {
+                upsertWeeklySummary(wk, preAiBackup.content);
+                setPreAiBackup(null);
+                showToast('已恢复 AI 润色前的周总结');
+              }}
+              title="撤回本次 AI 润色"
+            >
+              <RotateCcw size={12.5} /> 撤回润色
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => void handleCopyIM()}
+            title="去除 Markdown 符号，一键复制粘贴到飞书、钉钉或企业微信"
+          >
+            {copiedIM ? <Check size={13} color="#10b981" /> : <ClipboardCopy size={13} />}
+            {copiedIM ? '已复制' : '复制给飞书/钉钉'}
+          </button>
+
+          {!settings.aiEnabled && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ fontSize: 11.5 }}
+              onClick={() => openSettingsTab('ai')}
+            >
+              配置 AI / 模板
+            </button>
+          )}
+        </div>
       </div>
 
       <MarkdownEditor
@@ -218,7 +374,7 @@ export const WeeklyView: React.FC = () => {
         onChange={(val) => upsertWeeklySummary(wk, val)}
         minHeight={460}
         defaultMode={tab === 'split' ? 'edit' : 'split'}
-        placeholder={`# ${wk} 周总结\n\n点击右上角「智能汇总本周完成」自动汇总本周已完成事项与每日记录...`}
+        placeholder={`# ${wk} 周总结\n\n点击上方「汇总本周完成」按模板自动聚合，再点击「AI 润色」一键打磨成专业周报...`}
       />
     </section>
   );

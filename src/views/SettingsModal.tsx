@@ -18,22 +18,33 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Sparkles,
   Trash2,
   X,
   Zap
 } from 'lucide-react';
 import {
   ACCENT_THEMES,
+  AI_PROVIDER_PRESETS,
+  AI_REPORT_STYLES,
+  AIProviderPreset,
+  AIReportStyle,
   AppearanceMode,
   AppSettings,
   CLOUD_PRESETS,
   CalendarViewMode,
   CloudPreset,
+  REPORT_TEMPLATES,
+  ReportTemplateId,
   RowTintMode,
   SidebarModuleId,
   WebDAVProxyMode,
   WeeklyTabMode
 } from '../shared/types';
+import {
+  CUSTOM_TEMPLATE_PLACEHOLDERS,
+  DEFAULT_CUSTOM_REPORT_TEMPLATE
+} from '../shared/reportEngine';
 import {
   EDITABLE_SETTINGS_KEYS,
   SYNC_SETTINGS_KEYS,
@@ -135,6 +146,8 @@ export const SettingsModal: React.FC = () => {
 
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
+  const [testingAI, setTestingAI] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const [newGroupInput, setNewGroupInput] = useState('');
   const [editingGroup, setEditingGroup] = useState<string | null>(null);
   const [editingGroupName, setEditingGroupName] = useState('');
@@ -153,6 +166,7 @@ export const SettingsModal: React.FC = () => {
       setSaveError(null);
       setJustSaved(false);
       setTestResult(null);
+      setAiTestResult(null);
       setEditingGroup(null);
       setNewGroupInput('');
       setRecordingShortcut(false);
@@ -198,6 +212,21 @@ export const SettingsModal: React.FC = () => {
   const handleSaveSettings = useCallback(async (): Promise<boolean> => {
     if (saving) return false;
     setSaveError(null);
+
+    if (draft.aiEnabled) {
+      const base = draft.aiBaseURL.trim();
+      const model = draft.aiModel.trim();
+      if (!base || !/^https?:\/\//i.test(base)) {
+        setTab('ai');
+        setSaveError('开启 AI 润色后，请填写有效的 API Base URL（以 http:// 或 https:// 开头）');
+        return false;
+      }
+      if (!model) {
+        setTab('ai');
+        setSaveError('开启 AI 润色后，请填写模型名称（如 deepseek-chat、qwen-plus 或 qwen2.5:7b）');
+        return false;
+      }
+    }
 
     if (draft.webDAVProxyMode === 'custom') {
       const proxyUrl = draft.webDAVProxyURL.trim();
@@ -351,6 +380,18 @@ export const SettingsModal: React.FC = () => {
 
   if (!settingsOpen) return null;
 
+  const handleTestAI = async () => {
+    setTestingAI(true);
+    setAiTestResult(null);
+    try {
+      const sanitized = { ...draft, ...sanitizeSettingsDraft(draft) };
+      const res = await window.pulseNote.aiTestConnection(sanitized);
+      setAiTestResult(res);
+    } finally {
+      setTestingAI(false);
+    }
+  };
+
   const handleTestWebDAV = async () => {
     setTestingConn(true);
     setTestResult(null);
@@ -489,6 +530,7 @@ export const SettingsModal: React.FC = () => {
               [
                 ['reminders', '智能提醒', Bell],
                 ['views', '视图与标签组', LayoutGrid],
+                ['ai', 'AI 与报告模板', Sparkles],
                 ['sync', '存储与坚果云同步', Cloud],
                 ['typora', 'Typora 迁移', FileCode2],
                 ['appearance', '外观与通用', Palette],
@@ -881,6 +923,260 @@ export const SettingsModal: React.FC = () => {
                 </div>
               </>
             )}
+
+            {/* AI & REPORT TEMPLATES TAB */}
+            {tab === 'ai' && (() => {
+              const selectedPreset =
+                AI_PROVIDER_PRESETS.find((p) => p.id === draft.aiProviderPreset) ??
+                AI_PROVIDER_PRESETS[0];
+              return (
+                <>
+                  <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 11 }}>
+                    <div className="switch-row">
+                      <div>
+                        <strong>开启 AI 周报 / 月报 / 年终总结润色</strong>
+                        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                          使用你自己的 API Key 或本地 Ollama 模型，基于真实工作数据自动润色总结，绝不编造内容
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`switch${draft.aiEnabled ? ' on' : ''}`}
+                        onClick={() => patchDraft({ aiEnabled: !draft.aiEnabled })}
+                      >
+                        <span className="switch-knob" />
+                      </button>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">模型服务商预设</span>
+                      <select
+                        className="select"
+                        value={draft.aiProviderPreset}
+                        onChange={(e) => {
+                          const presetId = e.target.value as AIProviderPreset;
+                          const def = AI_PROVIDER_PRESETS.find((p) => p.id === presetId);
+                          patchDraft({
+                            aiProviderPreset: presetId,
+                            aiBaseURL: def ? def.defaultBaseURL : draft.aiBaseURL,
+                            aiModel: def && def.defaultModel ? def.defaultModel : draft.aiModel
+                          });
+                          setAiTestResult(null);
+                        }}
+                      >
+                        {AI_PROVIDER_PRESETS.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.title}
+                          </option>
+                        ))}
+                      </select>
+                      <div style={{ fontSize: 11.5, color: 'var(--text-muted)', marginTop: 2 }}>
+                        {selectedPreset.hint}
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">API Base URL（OpenAI 兼容协议）</span>
+                      <input
+                        className="input"
+                        value={draft.aiBaseURL}
+                        onChange={(e) => patchDraft({ aiBaseURL: e.target.value })}
+                        placeholder={selectedPreset.defaultBaseURL}
+                      />
+                    </div>
+
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                      <div className="field-group">
+                        <span className="field-label">模型名称</span>
+                        <input
+                          className="input"
+                          value={draft.aiModel}
+                          onChange={(e) => patchDraft({ aiModel: e.target.value })}
+                          placeholder={selectedPreset.defaultModel || '如 deepseek-chat / qwen2.5:7b'}
+                        />
+                      </div>
+                      <div className="field-group">
+                        <span className="field-label">
+                          API Key{!selectedPreset.requiresApiKey ? '（本地模型可留空）' : ''}
+                        </span>
+                        <input
+                          type="password"
+                          className="input"
+                          value={draft.aiApiKey}
+                          onChange={(e) => patchDraft({ aiApiKey: e.target.value })}
+                          placeholder={
+                            selectedPreset.requiresApiKey ? 'sk-...' : '本地 Ollama 无需填写'
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    {selectedPreset.suggestedModels.length > 0 && (
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                        <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>推荐模型：</span>
+                        {selectedPreset.suggestedModels.map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className={`chip-btn${draft.aiModel.trim() === m ? ' active' : ''}`}
+                            onClick={() => patchDraft({ aiModel: m })}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    <div style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                      🔒 API Key 同样由系统钥匙串（{isMac ? 'macOS Keychain' : 'Windows 凭据管理器'}）加密托管，不会以明文保存在本地配置文件中；请求直接从本机发往你指定的服务商，不经任何第三方中转。
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">默认润色风格</span>
+                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                        {AI_REPORT_STYLES.map((st) => {
+                          const active = draft.aiDefaultStyle === st.id;
+                          return (
+                            <button
+                              key={st.id}
+                              type="button"
+                              className="btn btn-sm"
+                              style={{
+                                height: 'auto',
+                                padding: '7px 10px',
+                                flexDirection: 'column',
+                                alignItems: 'flex-start',
+                                gap: 2,
+                                textAlign: 'left',
+                                borderColor: active ? 'var(--accent)' : 'var(--border)',
+                                background: active ? 'var(--accent-soft)' : 'var(--bg-input)'
+                              }}
+                              onClick={() => patchDraft({ aiDefaultStyle: st.id as AIReportStyle })}
+                            >
+                              <strong style={{ fontSize: 12.5 }}>{st.title}</strong>
+                              <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
+                                {st.desc}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">自定义补充提示词（可选）</span>
+                      <textarea
+                        className="textarea"
+                        rows={2}
+                        value={draft.aiCustomPrompt}
+                        onChange={(e) => patchDraft({ aiCustomPrompt: e.target.value })}
+                        placeholder="例如：我是后端研发工程师，请突出稳定性指标、接口性能与上线交付，语气精炼客观，总字数控制在 500 字内"
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={testingAI}
+                        onClick={() => void handleTestAI()}
+                      >
+                        {testingAI ? '正在测试连接...' : '测试 AI 连接'}
+                      </button>
+                    </div>
+
+                    {aiTestResult && (
+                      <div
+                        style={{
+                          fontSize: 12,
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: aiTestResult.ok
+                            ? 'rgba(16,185,129,0.14)'
+                            : 'rgba(239,68,68,0.14)',
+                          color: aiTestResult.ok ? '#10b981' : '#ef4444',
+                          lineHeight: 1.55
+                        }}
+                      >
+                        {aiTestResult.message}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="panel-card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                    <div>
+                      <strong>报告模板设置</strong>
+                      <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                        配置周报与月报的默认生成模板；选择「自定义模板」时可用下方占位符自由排版
+                      </div>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">默认汇总模板</span>
+                      <select
+                        className="select"
+                        value={draft.defaultReportTemplate}
+                        onChange={(e) =>
+                          patchDraft({ defaultReportTemplate: e.target.value as ReportTemplateId })
+                        }
+                      >
+                        {REPORT_TEMPLATES.map((tpl) => (
+                          <option key={tpl.id} value={tpl.id}>
+                            {tpl.title} — {tpl.desc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div className="field-group">
+                      <span className="field-label">
+                        <span>自定义报告模板（Markdown）</span>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ height: 22, fontSize: 11 }}
+                          onClick={() =>
+                            patchDraft({ customReportTemplate: DEFAULT_CUSTOM_REPORT_TEMPLATE })
+                          }
+                        >
+                          <RotateCcw size={11} /> 填入示例模板
+                        </button>
+                      </span>
+                      <textarea
+                        className="textarea"
+                        rows={8}
+                        style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 12 }}
+                        value={draft.customReportTemplate}
+                        onChange={(e) => patchDraft({ customReportTemplate: e.target.value })}
+                        placeholder={DEFAULT_CUSTOM_REPORT_TEMPLATE}
+                      />
+                    </div>
+
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                      {CUSTOM_TEMPLATE_PLACEHOLDERS.map((ph) => (
+                        <button
+                          key={ph.token}
+                          type="button"
+                          className="chip-btn"
+                          style={{ fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 11 }}
+                          title={`点击插入：${ph.desc}`}
+                          onClick={() =>
+                            patchDraft({
+                              customReportTemplate:
+                                (draft.customReportTemplate || DEFAULT_CUSTOM_REPORT_TEMPLATE) +
+                                (draft.customReportTemplate?.endsWith('\n') ? '' : '\n') +
+                                ph.token
+                            })
+                          }
+                        >
+                          {ph.token}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </>
+              );
+            })()}
 
             {/* SYNC & STORAGE TAB */}
             {tab === 'sync' && (

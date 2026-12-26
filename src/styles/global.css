@@ -3255,3 +3255,141 @@ button.ach-heat-cell:not(:disabled):hover {
   color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
+
+/* ===== Multi-Period Report Hub & AI Polish UI ===== */
+@keyframes pn-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: pn-spin 0.9s linear infinite;
+}
+
+.report-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 10px;
+}
+
+.report-kpi-card {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.report-kpi-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.report-kpi-value {
+  font-size: 23px;
+  font-weight: 800;
+  color: var(--text-primary);
+  margin-top: 4px;
+  line-height: 1.15;
+}
+
+.report-kpi-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 5px;
+}
+
+.report-tag-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.report-tag-bar-name {
+  width: 56px;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.report-tag-bar-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--bg-pill);
+  overflow: hidden;
+}
+
+.report-tag-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+}
+
+.report-tag-bar-pct {
+  width: 30px;
+  text-align: right;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.report-trend-box {
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+}
+
+.report-trend-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  height: 92px;
+}
+
+.report-trend-col {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  height: 100%;
+}
+
+.report-trend-num {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  min-height: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
+.report-trend-track {
+  flex: 1;
+  width: 100%;
+  max-width: 28px;
+  border-radius: 6px;
+  background: var(--bg-pill);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.report-trend-fill {
+  width: 100%;
+  border-radius: 6px;
+  background: var(--accent);
+  transition: height 0.25s ease;
+}
+
+.report-trend-label {
+  font-size: 11px;
+  color: var(--text-muted);
+}

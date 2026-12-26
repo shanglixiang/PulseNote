@@ -156,6 +156,106 @@ export type SidebarModuleId =
   | 'notes'
   | 'achievements';
 export type RowTintMode = 'tag' | 'priority' | 'none';
+export type AIProviderPreset =
+  | 'deepseek'
+  | 'qwen'
+  | 'moonshot'
+  | 'zhipu'
+  | 'openai'
+  | 'ollama'
+  | 'custom';
+export type AIReportStyle = 'polish' | 'boss' | 'star' | 'okr';
+export type ReportTemplateId = 'standard' | 'concise' | 'star' | 'byTag' | 'yearEnd' | 'custom';
+
+export const AI_PROVIDER_PRESETS: Array<{
+  id: AIProviderPreset;
+  title: string;
+  defaultBaseURL: string;
+  defaultModel: string;
+  suggestedModels: string[];
+  requiresApiKey: boolean;
+  hint: string;
+}> = [
+  {
+    id: 'deepseek',
+    title: 'DeepSeek（深度求索）',
+    defaultBaseURL: 'https://api.deepseek.com/v1',
+    defaultModel: 'deepseek-chat',
+    suggestedModels: ['deepseek-chat', 'deepseek-reasoner'],
+    requiresApiKey: true,
+    hint: '中文周报与述职润色性价比极高，API Key 可在 platform.deepseek.com 创建'
+  },
+  {
+    id: 'qwen',
+    title: '通义千问（阿里云 DashScope）',
+    defaultBaseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen-plus',
+    suggestedModels: ['qwen-plus', 'qwen-turbo', 'qwen-max'],
+    requiresApiKey: true,
+    hint: '国内直连极快，兼容 OpenAI 协议，Key 可在阿里云百炼控制台获取'
+  },
+  {
+    id: 'moonshot',
+    title: 'Kimi（月之暗面）',
+    defaultBaseURL: 'https://api.moonshot.cn/v1',
+    defaultModel: 'moonshot-v1-8k',
+    suggestedModels: ['moonshot-v1-8k', 'moonshot-v1-32k'],
+    requiresApiKey: true,
+    hint: '长文本总结能力强，适合季度述职与全年度工作总结'
+  },
+  {
+    id: 'zhipu',
+    title: '智谱 GLM',
+    defaultBaseURL: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-4-flash',
+    suggestedModels: ['glm-4-flash', 'glm-4-plus'],
+    requiresApiKey: true,
+    hint: 'glm-4-flash 提供免费额度，中文总结稳定快速'
+  },
+  {
+    id: 'openai',
+    title: 'OpenAI',
+    defaultBaseURL: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    suggestedModels: ['gpt-4o-mini', 'gpt-4o'],
+    requiresApiKey: true,
+    hint: '标准 OpenAI 接口（如在国内使用可配合上方的网络代理策略）'
+  },
+  {
+    id: 'ollama',
+    title: '本地 Ollama（完全离线 · 零上传）',
+    defaultBaseURL: 'http://127.0.0.1:11434/v1',
+    defaultModel: 'qwen2.5:7b',
+    suggestedModels: ['qwen2.5:7b', 'qwen2.5:14b', 'deepseek-r1:8b', 'llama3.1:8b'],
+    requiresApiKey: false,
+    hint: '无需 API Key，数据 100% 不出本机！请先在本地启动 Ollama 并拉取对应模型'
+  },
+  {
+    id: 'custom',
+    title: '自定义 OpenAI 兼容接口',
+    defaultBaseURL: 'https://',
+    defaultModel: '',
+    suggestedModels: [],
+    requiresApiKey: false,
+    hint: '支持任意兼容 /v1/chat/completions 协议的企业内网模型、硅基流动、OneAPI、LM Studio 等'
+  }
+];
+
+export const AI_REPORT_STYLES: Array<{ id: AIReportStyle; title: string; desc: string }> = [
+  { id: 'polish', title: '专业润色', desc: '合并同类项、书面化提炼，保留全部真实细节' },
+  { id: 'boss', title: '汇报老板', desc: '结论先行、突出核心交付与业务价值，30秒速览' },
+  { id: 'star', title: 'STAR 述职', desc: '按背景-行动-结果结构化提炼重点项目亮点' },
+  { id: 'okr', title: 'OKR 对齐', desc: '围绕核心目标进展、关键成果与下阶段重点组织' }
+];
+
+export const REPORT_TEMPLATES: Array<{ id: ReportTemplateId; title: string; desc: string }> = [
+  { id: 'standard', title: '标准周报 / 总结', desc: '重点成果、每日完成、日志摘录、下阶段计划与复盘' },
+  { id: 'concise', title: '极简要点版', desc: '精炼三段式（核心完成 / 进行中与延续 / 重点关注）' },
+  { id: 'byTag', title: '按项目 / 标签归类', desc: '按 #标签自动分组统计各方向投入占比与交付清单' },
+  { id: 'star', title: 'STAR 述职复盘', desc: '突出高优重点交付、量化指标与经验反思框架' },
+  { id: 'yearEnd', title: '年终 / 阶段述职盘点', desc: '总览仪表盘 + 月度趋势 + 里程碑 + 成长规划' },
+  { id: 'custom', title: '自定义模板', desc: '使用你在「偏好设置 → AI 与报告模板」中编辑的模板' }
+];
 
 export const ACCENT_THEMES: Array<{ id: AccentTheme; title: string; colorHex: string }> = [
   { id: 'indigo', title: '静谧靛蓝', colorHex: '#4F6DF5' },
@@ -227,6 +327,17 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   updateMirrorPrefix: string;
   skippedUpdateVersion: string;
+
+  // AI assistant & customizable report templates
+  aiEnabled: boolean;
+  aiProviderPreset: AIProviderPreset;
+  aiBaseURL: string;
+  aiModel: string;
+  aiApiKey: string;
+  aiDefaultStyle: AIReportStyle;
+  aiCustomPrompt: string;
+  defaultReportTemplate: ReportTemplateId;
+  customReportTemplate: string;
 }
 
 export function defaultSettings(): AppSettings {
@@ -282,7 +393,17 @@ export function defaultSettings(): AppSettings {
 
     autoCheckUpdates: true,
     updateMirrorPrefix: '',
-    skippedUpdateVersion: ''
+    skippedUpdateVersion: '',
+
+    aiEnabled: false,
+    aiProviderPreset: 'deepseek',
+    aiBaseURL: 'https://api.deepseek.com/v1',
+    aiModel: 'deepseek-chat',
+    aiApiKey: '',
+    aiDefaultStyle: 'polish',
+    aiCustomPrompt: '',
+    defaultReportTemplate: 'standard',
+    customReportTemplate: ''
   };
 }
 
@@ -570,5 +691,40 @@ export function normalizeSettings(raw: unknown): AppSettings {
     typeof merged.globalQuickCaptureShortcut === 'string'
       ? merged.globalQuickCaptureShortcut.trim()
       : '';
+
+  const validProviders: AIProviderPreset[] = [
+    'deepseek',
+    'qwen',
+    'moonshot',
+    'zhipu',
+    'openai',
+    'ollama',
+    'custom'
+  ];
+  if (!validProviders.includes(merged.aiProviderPreset)) {
+    merged.aiProviderPreset = 'deepseek';
+  }
+  const validStyles: AIReportStyle[] = ['polish', 'boss', 'star', 'okr'];
+  if (!validStyles.includes(merged.aiDefaultStyle)) {
+    merged.aiDefaultStyle = 'polish';
+  }
+  const validTemplates: ReportTemplateId[] = [
+    'standard',
+    'concise',
+    'star',
+    'byTag',
+    'yearEnd',
+    'custom'
+  ];
+  if (!validTemplates.includes(merged.defaultReportTemplate)) {
+    merged.defaultReportTemplate = 'standard';
+  }
+  merged.aiEnabled = Boolean(merged.aiEnabled);
+  merged.aiBaseURL = typeof merged.aiBaseURL === 'string' ? merged.aiBaseURL.trim() : base.aiBaseURL;
+  merged.aiModel = typeof merged.aiModel === 'string' ? merged.aiModel.trim() : base.aiModel;
+  merged.aiApiKey = typeof merged.aiApiKey === 'string' ? merged.aiApiKey.trim() : '';
+  merged.aiCustomPrompt = typeof merged.aiCustomPrompt === 'string' ? merged.aiCustomPrompt : '';
+  merged.customReportTemplate =
+    typeof merged.customReportTemplate === 'string' ? merged.customReportTemplate : '';
   return merged;
 }
