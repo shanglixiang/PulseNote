@@ -9,7 +9,7 @@
 [![Tech](https://img.shields.io/badge/Tauri%20v2-Rust%20%2B%20React-F59E0B?style=flat-square)](https://tauri.app/)
 [![License](https://img.shields.io/badge/license-MIT-64748B?style=flat-square)](LICENSE)
 
-[立即下载安装包（macOS / Windows）](https://github.com/shanglixiang/PulseNote/releases/latest) · [核心特性](#核心特性) · [与主流工具对比](#与主流效率工具定位对比) · [快速上手](#5-分钟快速上手) · [隐私与安全](#隐私与数据安全架构)
+[立即下载安装包（macOS / Windows）](https://github.com/shanglixiang/PulseNote/releases/latest) · [更新日志](CHANGELOG.md) · [核心特性](#核心特性) · [与主流工具对比](#与主流效率工具定位对比) · [快速上手](#5-分钟快速上手) · [隐私与安全](#隐私与数据安全架构)
 
 </div>
 
