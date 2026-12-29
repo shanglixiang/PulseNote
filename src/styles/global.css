@@ -150,7 +150,7 @@ button {
 
 /* Sidebar */
 .sidebar {
-  width: 244px;
+  width: 252px;
   flex-shrink: 0;
   background: var(--bg-sidebar);
   border-right: 1px solid var(--border);
@@ -330,31 +330,77 @@ button {
 }
 
 .sidebar-footer {
-  padding: 10px 12px;
+  padding: 10px;
   border-top: 1px solid var(--border);
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
 }
 
 .sidebar-footer-btn {
-  flex: 1;
+  flex: 1 1 0;
+  min-width: 0;
   height: 32px;
+  padding: 0 6px;
   border-radius: 8px;
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 4px;
   font-size: 12px;
   font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
   color: var(--text-secondary);
   background: var(--bg-pill);
   transition: background 0.15s ease, color 0.15s ease;
 }
 
+.sidebar-footer-btn svg {
+  flex-shrink: 0;
+}
+
 .sidebar-footer-btn:hover {
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.sidebar-footer-btn-icon {
+  flex: 0 0 34px;
+  width: 34px;
+  padding: 0;
+}
+
+.sidebar-footer-dot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+  pointer-events: none;
+}
+
+.sidebar-footer-badge {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 17px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
 }
 
 /* Main Content Area */
@@ -959,8 +1005,10 @@ button {
   font-weight: 600;
   color: var(--text-muted);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 4px 10px;
 }
 
 .input,

@@ -55,7 +55,9 @@ import { mergeDiscoveredRepos } from '../shared/gitTrace';
 import {
   EDITABLE_SETTINGS_KEYS,
   SYNC_SETTINGS_KEYS,
+  areFolderPathsEqual,
   hasSettingsKeysChanged,
+  sanitizeFolderPathInput,
   sanitizeSettingsDraft
 } from '../shared/settingsDraft';
 import {
@@ -152,7 +154,9 @@ export const SettingsModal: React.FC = () => {
   const [pendingGroupDeletes, setPendingGroupDeletes] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [justSaved, setJustSaved] = useState(false);
+  const modalPaneRef = useRef<HTMLDivElement | null>(null);
 
   const [testingConn, setTestingConn] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(null);
@@ -175,6 +179,7 @@ export const SettingsModal: React.FC = () => {
       setPendingGroupRenames([]);
       setPendingGroupDeletes([]);
       setSaveError(null);
+      setFolderError(null);
       setJustSaved(false);
       setTestResult(null);
       setAiTestResult(null);
@@ -189,7 +194,16 @@ export const SettingsModal: React.FC = () => {
     setDraft((prev) => ({ ...prev, ...patch }));
     setJustSaved(false);
     setSaveError(null);
+    if ('customStorageFolderPath' in patch) {
+      setFolderError(null);
+    }
   }, []);
+
+  useEffect(() => {
+    if (saveError && modalPaneRef.current) {
+      modalPaneRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [saveError]);
 
   const tagGroupsDirty = useMemo(() => {
     if (pendingGroupRenames.length > 0 || pendingGroupDeletes.length > 0) return true;
@@ -209,6 +223,16 @@ export const SettingsModal: React.FC = () => {
     [settings, draft]
   );
 
+  const folderDraftChanged = useMemo(
+    () =>
+      !areFolderPathsEqual(
+        settings.customStorageFolderPath || '',
+        draft.customStorageFolderPath || '',
+        window.pulseNote?.platform
+      ),
+    [settings.customStorageFolderPath, draft.customStorageFolderPath]
+  );
+
   const handleResetDraft = useCallback(() => {
     setDraft({ ...settings });
     setDraftTagGroups([...allTagGroups]);
@@ -216,6 +240,7 @@ export const SettingsModal: React.FC = () => {
     setPendingGroupDeletes([]);
     setEditingGroup(null);
     setSaveError(null);
+    setFolderError(null);
     setJustSaved(false);
     showToast('已还原为上次保存的配置');
   }, [settings, allTagGroups, showToast]);
@@ -272,22 +297,35 @@ export const SettingsModal: React.FC = () => {
         collapsedTagGroups: nextCollapsed
       };
 
-      const prevFolder = (settings.customStorageFolderPath || '').trim();
-      const nextFolder = (sanitizedPatch.customStorageFolderPath || '').trim();
-      const folderChanged = prevFolder !== nextFolder;
+      const prevFolder = settings.customStorageFolderPath || '';
+      const nextFolder = sanitizedPatch.customStorageFolderPath || '';
+      const folderChanged = !areFolderPathsEqual(
+        prevFolder,
+        nextFolder,
+        window.pulseNote?.platform
+      );
 
       if (folderChanged) {
         const res = await switchStorageFolder(nextFolder, fullPatch);
         if (!res.ok) {
-          setSaveError(res.error || '切换本地数据目录失败，请确认目录路径有效且具有写入权限');
+          const msg = res.error || '切换本地数据目录失败，请确认目录路径有效且具有写入权限';
+          setTab('sync');
+          setSaveError(msg);
+          setFolderError(msg);
           return false;
         }
+        const effectiveCustomFolder = nextFolder ? res.activeDataPath || nextFolder : '';
         applyTagGroupEdits({
           renames: pendingGroupRenames,
           deletes: pendingGroupDeletes,
           finalGroups
         });
-        setDraft((prev) => ({ ...prev, ...fullPatch }));
+        setDraft((prev) => ({
+          ...prev,
+          ...fullPatch,
+          customStorageFolderPath: effectiveCustomFolder
+        }));
+        setFolderError(null);
         setPendingGroupRenames([]);
         setPendingGroupDeletes([]);
         setJustSaved(true);
@@ -300,8 +338,8 @@ export const SettingsModal: React.FC = () => {
         }
         if (res.mergedFromTarget) {
           showToast('设置已保存，并已与目标目录中的原有数据完成双向合并');
-        } else if (nextFolder) {
-          showToast(`设置已保存，数据目录已切换至：${nextFolder}`);
+        } else if (effectiveCustomFolder) {
+          showToast(`设置已保存，数据目录已切换至：${effectiveCustomFolder}`);
         } else {
           showToast('设置已保存，已恢复默认本地数据目录');
         }
@@ -437,16 +475,24 @@ export const SettingsModal: React.FC = () => {
 
   const handlePickCustomDataFolder = async () => {
     try {
-      const initial = draft.customStorageFolderPath.trim() || activeDataPath || defaultDataPath;
+      const sanitizedCustom = sanitizeFolderPathInput(
+        draft.customStorageFolderPath || '',
+        window.pulseNote?.platform
+      );
       const picked = await window.pulseNote.pickFolder(
         '选择自定义本地数据目录（可选云盘同步文件夹）',
-        initial
+        sanitizedCustom || undefined
       );
       if (picked) {
-        patchDraft({ customStorageFolderPath: picked });
+        const cleanPicked = sanitizeFolderPathInput(picked, window.pulseNote?.platform);
+        patchDraft({ customStorageFolderPath: cleanPicked });
+        setFolderError(null);
+        showToast('已选择目录，请点击「应用并迁移目录」或「保存设置」生效');
       }
     } catch (err) {
-      showToast(`打开文件夹选择器失败：${err instanceof Error ? err.message : String(err)}`);
+      const msg = `打开文件夹选择器失败：${err instanceof Error ? err.message : String(err)}`;
+      setFolderError(msg);
+      showToast(msg);
     }
   };
 
@@ -593,7 +639,7 @@ export const SettingsModal: React.FC = () => {
             ))}
           </nav>
 
-          <div className="modal-pane">
+          <div className="modal-pane" ref={modalPaneRef}>
             {saveError && (
               <div
                 style={{
@@ -1323,7 +1369,9 @@ export const SettingsModal: React.FC = () => {
                   <div className="field-group">
                     <span className="field-label">
                       <span>自定义数据目录（留空则使用默认路径）</span>
-                      <span style={{ fontWeight: 400 }}>当前生效：{activeDataPath}</span>
+                      <span style={{ fontWeight: 400, wordBreak: 'break-all' }} title={activeDataPath}>
+                        当前生效：{activeDataPath}
+                      </span>
                     </span>
                     <div style={{ display: 'flex', gap: 8 }}>
                       <input
@@ -1335,7 +1383,7 @@ export const SettingsModal: React.FC = () => {
                       <button
                         type="button"
                         className="btn btn-sm"
-                        style={{ height: 34 }}
+                        style={{ height: 34, flexShrink: 0 }}
                         onClick={() => void handlePickCustomDataFolder()}
                       >
                         <FolderOpen size={13} /> 浏览目录
@@ -1343,7 +1391,33 @@ export const SettingsModal: React.FC = () => {
                     </div>
                   </div>
 
+                  {folderError && (
+                    <div
+                      style={{
+                        fontSize: 12,
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        background: 'rgba(239, 68, 68, 0.12)',
+                        border: '1px solid rgba(239, 68, 68, 0.32)',
+                        color: '#ef4444',
+                        wordBreak: 'break-all'
+                      }}
+                    >
+                      {folderError}
+                    </div>
+                  )}
+
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                    {folderDraftChanged && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={saving}
+                        onClick={() => void handleSaveSettings()}
+                      >
+                        <Save size={13} /> {saving ? '正在迁移...' : '应用并迁移目录'}
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm"

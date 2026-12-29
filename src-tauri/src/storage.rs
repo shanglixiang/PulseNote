@@ -26,16 +26,186 @@ impl Default for StorageState {
     }
 }
 
-/// Strips Windows verbatim path prefix (`\\?\`) so displayed and saved paths stay clean and standard.
+/// Strips outer matching quotes (e.g. from Windows Explorer "Copy as path").
+fn strip_matching_quotes(raw: &str) -> &str {
+    let mut s = raw.trim();
+    loop {
+        let next = if let Some(inner) = s.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
+            Some(inner)
+        } else if let Some(inner) = s.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
+            Some(inner)
+        } else if let Some(inner) = s.strip_prefix('“').and_then(|v| v.strip_suffix('”')) {
+            Some(inner)
+        } else {
+            s.strip_prefix('‘').and_then(|v| v.strip_suffix('’'))
+        };
+        match next {
+            Some(inner) => s = inner.trim(),
+            None => break,
+        }
+    }
+    s
+}
+
+/// Normalizes a Windows folder path string (quotes, verbatim prefix, slashes, drive root, UNC).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn sanitize_windows_path_str(raw: &str) -> String {
+    let stripped = strip_matching_quotes(raw);
+    if stripped.is_empty() {
+        return String::new();
+    }
+
+    let mut s = stripped.replace('/', "\\");
+    if s.len() >= 8 && s[..8].eq_ignore_ascii_case(r"\\?\UNC\") {
+        s = format!(r"\\{}", &s[8..]);
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        s = rest.to_string();
+    }
+
+    let bytes = s.as_bytes();
+    if bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return format!("{s}\\");
+    }
+
+    if let Some(unc_rest) = s.strip_prefix(r"\\") {
+        let mut collapsed = String::with_capacity(unc_rest.len());
+        let mut prev_sep = false;
+        for ch in unc_rest.chars() {
+            if ch == '\\' {
+                if !prev_sep {
+                    collapsed.push('\\');
+                    prev_sep = true;
+                }
+            } else {
+                collapsed.push(ch);
+                prev_sep = false;
+            }
+        }
+        let trimmed = collapsed.trim_end_matches('\\');
+        return if trimmed.is_empty() {
+            r"\\".to_string()
+        } else {
+            format!(r"\\{trimmed}")
+        };
+    }
+
+    let mut collapsed = String::with_capacity(s.len());
+    let mut prev_sep = false;
+    for ch in s.chars() {
+        if ch == '\\' {
+            if !prev_sep {
+                collapsed.push('\\');
+                prev_sep = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_sep = false;
+        }
+    }
+
+    let cbytes = collapsed.as_bytes();
+    if cbytes.len() == 3 && cbytes[0].is_ascii_alphabetic() && cbytes[1] == b':' && cbytes[2] == b'\\'
+    {
+        return collapsed;
+    }
+
+    collapsed.trim_end_matches('\\').to_string()
+}
+
+/// Sanitizes a custom folder path for the current platform.
+pub fn sanitize_folder_path_str(raw: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        return sanitize_windows_path_str(raw);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let stripped = strip_matching_quotes(raw);
+        if stripped.is_empty() {
+            return String::new();
+        }
+        let expanded = if let Some(rest) = stripped.strip_prefix("~/") {
+            match std::env::var("HOME") {
+                Ok(home) if !home.trim().is_empty() => {
+                    format!("{}/{}", home.trim_end_matches('/'), rest)
+                }
+                _ => stripped.to_string(),
+            }
+        } else if stripped == "~" {
+            std::env::var("HOME").unwrap_or_else(|_| stripped.to_string())
+        } else {
+            stripped.to_string()
+        };
+        if expanded == "/" {
+            "/".to_string()
+        } else {
+            expanded.trim_end_matches('/').to_string()
+        }
+    }
+}
+
+/// Validates a sanitized Windows absolute path (drive path like `D:\Data` or UNC `\\server\share`).
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn validate_windows_folder_path(clean: &str) -> Result<(), String> {
+    let invalid_msg = || {
+        format!(
+            "目录路径无效（{clean}），请输入完整的绝对路径，例如 D:\\PulseNoteData"
+        )
+    };
+    let has_illegal_chars = |s: &str| {
+        s.chars()
+            .any(|c| matches!(c, '*' | '?' | '"' | '<' | '>' | '|' | ':'))
+    };
+
+    let bytes = clean.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && bytes[2] == b'\\'
+    {
+        if has_illegal_chars(&clean[3..]) {
+            return Err(invalid_msg());
+        }
+        return Ok(());
+    }
+
+    if let Some(unc_rest) = clean.strip_prefix(r"\\") {
+        let mut parts = unc_rest.split('\\');
+        let server = parts.next().unwrap_or("");
+        let share = parts.next().unwrap_or("");
+        if server.is_empty() || share.is_empty() || has_illegal_chars(unc_rest) {
+            return Err(invalid_msg());
+        }
+        return Ok(());
+    }
+
+    Err(invalid_msg())
+}
+
+/// Validates a sanitized custom folder path for the current platform.
+pub fn validate_custom_folder_path(clean: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        return validate_windows_folder_path(clean);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        if !clean.starts_with('/') {
+            return Err(format!(
+                "目录路径无效（{clean}），请输入完整的绝对路径"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Strips Windows verbatim path prefix (`\\?\`) and normalizes separators so displayed and saved paths stay clean.
 pub fn normalize_fs_path(path: &Path) -> PathBuf {
     #[cfg(target_os = "windows")]
     {
-        let raw = path.to_string_lossy();
-        if let Some(stripped) = raw.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{stripped}"));
-        }
-        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
-            return PathBuf::from(stripped);
+        let clean = sanitize_windows_path_str(&path.to_string_lossy());
+        if !clean.is_empty() {
+            return PathBuf::from(clean);
         }
     }
     path.to_path_buf()
@@ -53,20 +223,28 @@ pub fn default_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 pub fn active_data_dir(app: &AppHandle, custom_folder: Option<&str>) -> Result<PathBuf, String> {
     if let Some(custom) = custom_folder {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            let clean = normalize_fs_path(Path::new(trimmed));
-            return Ok(clean);
+        let clean = sanitize_folder_path_str(custom);
+        if !clean.is_empty() {
+            validate_custom_folder_path(&clean)?;
+            return Ok(PathBuf::from(clean));
         }
     }
     default_data_dir(app)
 }
 
 pub fn ensure_dir(dir: &Path) -> Result<(), String> {
-    if !dir.exists() {
-        fs::create_dir_all(dir).map_err(|e| format!("创建目录失败 {}: {e}", dir.display()))?;
-    } else if !dir.is_dir() {
+    if dir.is_dir() {
+        return Ok(());
+    }
+    if dir.exists() {
         return Err(format!("目标路径不是有效目录: {}", dir.display()));
+    }
+    if let Err(e) = fs::create_dir_all(dir) {
+        // Windows drive roots, junctions, and cloud-sync reparse points may report AlreadyExists/AccessDenied
+        if dir.is_dir() {
+            return Ok(());
+        }
+        return Err(format!("创建目录失败 {}: {e}", dir.display()));
     }
     Ok(())
 }
@@ -75,11 +253,15 @@ pub fn ensure_dir(dir: &Path) -> Result<(), String> {
 pub fn validate_writable_dir(dir: &Path, seq: u64) -> Result<(), String> {
     ensure_dir(dir)?;
     let probe_path = dir.join(format!(
-        ".pulsenote_write_probe.{}.{}.tmp",
+        "pulsenote_write_probe_{}_{}.txt",
         std::process::id(),
         seq
     ));
-    fs::write(&probe_path, b"ok").map_err(|e| {
+    #[cfg(windows)]
+    let write_res = write_with_retry(&probe_path, b"ok");
+    #[cfg(not(windows))]
+    let write_res = fs::write(&probe_path, b"ok");
+    write_res.map_err(|e| {
         format!(
             "目录无写入权限或不可访问 ({})：{}。请选择用户有读写权限的目录（如文档目录或 D:\\PulseNoteData）",
             dir.display(),
@@ -94,6 +276,28 @@ pub fn validate_writable_dir(dir: &Path, seq: u64) -> Result<(), String> {
 fn is_transient_win_fs_error(err: &std::io::Error) -> bool {
     matches!(err.kind(), std::io::ErrorKind::PermissionDenied)
         || matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+#[cfg(windows)]
+fn write_with_retry(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let delays_ms = [30u64, 60, 100, 150, 220];
+    let mut last_err = None;
+    for attempt in 0..=delays_ms.len() {
+        match fs::write(path, content) {
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                let retryable = is_transient_win_fs_error(&e);
+                last_err = Some(e);
+                if !retryable || attempt == delays_ms.len() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(delays_ms[attempt]));
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::Other, "write failed")
+    }))
 }
 
 #[cfg(windows)]
@@ -142,8 +346,11 @@ fn atomic_write_string(
         seq
     );
     let tmp_path = file_path.with_file_name(tmp_name);
-    fs::write(&tmp_path, content.as_bytes())
-        .map_err(|e| format!("写入临时文件失败 {}: {e}", tmp_path.display()))?;
+    #[cfg(windows)]
+    let tmp_write = write_with_retry(&tmp_path, content.as_bytes());
+    #[cfg(not(windows))]
+    let tmp_write = fs::write(&tmp_path, content.as_bytes());
+    tmp_write.map_err(|e| format!("写入临时文件失败 {}: {e}", tmp_path.display()))?;
 
     #[cfg(unix)]
     if secure_mode {
@@ -172,7 +379,7 @@ fn atomic_write_string(
         if backed_up_by_rename || !file_path.exists() {
             if let Err(e) = rename_with_retry(&tmp_path, file_path) {
                 // Fallback to direct write if rename is still blocked by antivirus/sync lock
-                if let Err(write_err) = fs::write(file_path, content.as_bytes()) {
+                if let Err(write_err) = write_with_retry(file_path, content.as_bytes()) {
                     if backed_up_by_rename && bak_path.exists() && !file_path.exists() {
                         let _ = rename_with_retry(&bak_path, file_path);
                     }
@@ -188,7 +395,7 @@ fn atomic_write_string(
             }
         } else {
             // Target stayed in place because another process held a rename handle; overwrite in place
-            if let Err(write_err) = fs::write(file_path, content.as_bytes()) {
+            if let Err(write_err) = write_with_retry(file_path, content.as_bytes()) {
                 let _ = fs::remove_file(&tmp_path);
                 return Err(format!("写入文件失败 {}: {write_err}", file_path.display()));
             }
@@ -322,10 +529,28 @@ pub fn load_raw_workspace(
     ensure_dir(&default_dir)?;
 
     let settings_path = default_dir.join("settings.json");
+    let settings_bak_path = settings_path.with_extension("json.bak");
     let mut raw_settings: Option<Value> = if settings_path.exists() {
         fs::read_to_string(&settings_path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
+            .or_else(|| {
+                if settings_bak_path.exists() {
+                    fs::read_to_string(&settings_bak_path)
+                        .ok()
+                        .and_then(|s| serde_json::from_str(&s).ok())
+                } else {
+                    None
+                }
+            })
+    } else if settings_bak_path.exists() {
+        let recovered = fs::read_to_string(&settings_bak_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok());
+        if recovered.is_some() {
+            let _ = fs::rename(&settings_bak_path, &settings_path);
+        }
+        recovered
     } else {
         None
     };
@@ -348,8 +573,36 @@ pub fn load_raw_workspace(
         .and_then(|v| v.get("customStorageFolderPath"))
         .and_then(|v| v.as_str());
 
-    let active_dir = active_data_dir(&app, custom_folder)?;
-    ensure_dir(&active_dir)?;
+    let (active_dir, custom_dir_error) = match active_data_dir(&app, custom_folder) {
+        Ok(dir) => match ensure_dir(&dir) {
+            Ok(()) => (dir, None),
+            Err(e) => (
+                default_dir.clone(),
+                Some(format!(
+                    "自定义数据目录不可用（{}），请在「设置 → 存储与坚果云同步」中重新选择有效目录：{e}",
+                    dir.display()
+                )),
+            ),
+        },
+        Err(e) => (
+            default_dir.clone(),
+            Some(format!(
+                "自定义数据目录配置无效，请在「设置 → 存储与坚果云同步」中重新选择有效目录：{e}"
+            )),
+        ),
+    };
+
+    if let Some(err_msg) = custom_dir_error {
+        return Ok(RawWorkspaceLoad {
+            raw_snapshot: None,
+            raw_settings,
+            active_data_path: active_dir.to_string_lossy().to_string(),
+            default_data_path: default_dir.to_string_lossy().to_string(),
+            is_first_run: false,
+            recovered_from_backup: None,
+            load_error: Some(err_msg),
+        });
+    }
 
     let (raw_snapshot, is_first_run, recovered_from_backup, load_error) =
         read_workspace_snapshot_safe(&active_dir);
@@ -540,6 +793,54 @@ mod backup_tests {
         assert!(validate_backup_json_value(&json!({ "todos": [] })).is_ok());
         assert!(validate_backup_json_value(&json!([])).is_err());
         assert!(validate_backup_json_value(&json!({ "hello": "world" })).is_err());
+    }
+
+    #[test]
+    fn sanitizes_windows_folder_paths() {
+        assert_eq!(sanitize_windows_path_str(r#"  "D:\PulseNoteData"  "#), r"D:\PulseNoteData");
+        assert_eq!(sanitize_windows_path_str(r"'D:\PulseNoteData\'"), r"D:\PulseNoteData");
+        assert_eq!(sanitize_windows_path_str(r"\\?\D:\PulseNoteData\"), r"D:\PulseNoteData");
+        assert_eq!(
+            sanitize_windows_path_str(r"\\?\UNC\server\share\Data\"),
+            r"\\server\share\Data"
+        );
+        assert_eq!(sanitize_windows_path_str("D:/a//b/"), r"D:\a\b");
+        assert_eq!(sanitize_windows_path_str("D:"), r"D:\");
+        assert_eq!(sanitize_windows_path_str("D:/"), r"D:\");
+        assert_eq!(sanitize_windows_path_str(r"\\server\share\"), r"\\server\share");
+        assert_eq!(sanitize_windows_path_str(r"//?/D:/Sync/"), r"D:\Sync");
+    }
+
+    #[test]
+    fn validates_windows_folder_paths() {
+        assert!(validate_windows_folder_path(r"D:\PulseNoteData").is_ok());
+        assert!(validate_windows_folder_path(r"D:\").is_ok());
+        assert!(validate_windows_folder_path(r"\\nas\notes").is_ok());
+        assert!(validate_windows_folder_path(r"\\nas\notes\sub").is_ok());
+        assert!(validate_windows_folder_path("PulseNoteData").is_err());
+        assert!(validate_windows_folder_path(r"D:\bad*path").is_err());
+        assert!(validate_windows_folder_path(r"D:\a:b").is_err());
+        assert!(validate_windows_folder_path(r"\\onlyserver").is_err());
+    }
+
+    #[test]
+    fn validate_writable_dir_creates_and_cleans_probe_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "pulsenote_storage_test_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(validate_writable_dir(&dir, 42).is_ok());
+        let expected_probe = dir.join(format!(
+            "pulsenote_write_probe_{}_{}.txt",
+            std::process::id(),
+            42
+        ));
+        assert!(!expected_probe.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

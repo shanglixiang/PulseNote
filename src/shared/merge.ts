@@ -68,17 +68,59 @@ function mergeAchievementStates(
   };
 }
 
+function mergePurgeMaps(
+  local?: Record<string, string>,
+  remote?: Record<string, string>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const src of [local, remote]) {
+    if (!src) continue;
+    for (const [id, purgedAt] of Object.entries(src)) {
+      const cleanId = id.trim();
+      if (!cleanId || !purgedAt) continue;
+      const existing = out[cleanId];
+      if (!existing || ts(purgedAt) > ts(existing)) {
+        out[cleanId] = purgedAt;
+      }
+    }
+  }
+  return out;
+}
+
+function shouldDropPurgedItem(
+  item: { isDeleted: boolean; updatedAt: string },
+  purgedAt?: string
+): boolean {
+  if (!purgedAt) return false;
+  if (item.isDeleted) return true;
+  return ts(purgedAt) >= ts(item.updatedAt);
+}
+
 /**
  * Pure bidirectional snapshot merge used by WebDAV (Jianguoyun / Nextcloud) sync.
- * Latest `updatedAt` wins per ID, preserving tombstones (`isDeleted === true`).
+ * Latest `updatedAt` wins per ID, preserving soft-delete (`isDeleted === true`) and
+ * permanent-purge (`purgedTodoIds` / `purgedNoteIds`) tombstones.
  */
 export function mergeSnapshots(local: WorkspaceSnapshot, remote: WorkspaceSnapshot): WorkspaceSnapshot {
+  const mergedPurgedTodoIds = mergePurgeMaps(local.purgedTodoIds, remote.purgedTodoIds);
+  const mergedPurgedNoteIds = mergePurgeMaps(local.purgedNoteIds, remote.purgedNoteIds);
+
   const todoMap = new Map<string, TodoItem>();
   for (const item of local.todos) todoMap.set(item.id, item);
   for (const remoteItem of remote.todos) {
     const existing = todoMap.get(remoteItem.id);
     if (!existing || ts(remoteItem.updatedAt) > ts(existing.updatedAt)) {
       todoMap.set(remoteItem.id, remoteItem);
+    }
+  }
+  for (const [id, item] of todoMap.entries()) {
+    const purgedAt = mergedPurgedTodoIds[id];
+    if (!purgedAt) continue;
+    if (shouldDropPurgedItem(item, purgedAt)) {
+      todoMap.delete(id);
+    } else {
+      // Explicitly restored or edited strictly after purge timestamp: keep item and clear tombstone
+      delete mergedPurgedTodoIds[id];
     }
   }
 
@@ -88,6 +130,15 @@ export function mergeSnapshots(local: WorkspaceSnapshot, remote: WorkspaceSnapsh
     const existing = noteMap.get(remoteNote.id);
     if (!existing || ts(remoteNote.updatedAt) > ts(existing.updatedAt)) {
       noteMap.set(remoteNote.id, remoteNote);
+    }
+  }
+  for (const [id, note] of noteMap.entries()) {
+    const purgedAt = mergedPurgedNoteIds[id];
+    if (!purgedAt) continue;
+    if (shouldDropPurgedItem(note, purgedAt)) {
+      noteMap.delete(id);
+    } else {
+      delete mergedPurgedNoteIds[id];
     }
   }
 
@@ -150,6 +201,12 @@ export function mergeSnapshots(local: WorkspaceSnapshot, remote: WorkspaceSnapsh
     customDayMarks: mergedDayMarks,
     ...(mergedAchievements ? { achievements: mergedAchievements } : {}),
     ...(mergedSessions.length > 0 ? { focusSessions: mergedSessions } : {}),
+    ...(Object.keys(mergedPurgedTodoIds).length > 0
+      ? { purgedTodoIds: mergedPurgedTodoIds }
+      : {}),
+    ...(Object.keys(mergedPurgedNoteIds).length > 0
+      ? { purgedNoteIds: mergedPurgedNoteIds }
+      : {}),
     updatedAt: ts(local.updatedAt) >= ts(remote.updatedAt) ? local.updatedAt : remote.updatedAt
   };
 }

@@ -28,6 +28,10 @@ import {
   defaultSettings
 } from '../shared/types';
 import {
+  areFolderPathsEqual,
+  sanitizeFolderPathInput
+} from '../shared/settingsDraft';
+import {
   AchievementDefinition,
   AchievementOverview,
   buildAchievementOverview,
@@ -250,7 +254,7 @@ interface AppContextValue {
   switchStorageFolder: (
     nextFolder: string,
     extraSettingsPatch?: Partial<AppSettings>
-  ) => Promise<{ ok: boolean; mergedFromTarget?: boolean; error?: string }>;
+  ) => Promise<{ ok: boolean; mergedFromTarget?: boolean; activeDataPath?: string; error?: string }>;
   applyTagGroupEdits: (ops: {
     renames: Array<{ from: string; to: string }>;
     deletes: string[];
@@ -402,10 +406,14 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     defaultAchievementState(false)
   );
   const [focusSessions, setFocusSessions] = useState<FocusSession[]>([]);
+  const [purgedTodoIds, setPurgedTodoIds] = useState<Record<string, string>>({});
+  const [purgedNoteIds, setPurgedNoteIds] = useState<Record<string, string>>({});
   const [unlockQueue, setUnlockQueue] = useState<AchievementUnlockNotice[]>([]);
   const [settings, setSettings] = useState<AppSettings>(defaultSettings());
   const [activeDataPath, setActiveDataPath] = useState('');
   const [defaultDataPath, setDefaultDataPath] = useState('');
+  const defaultDataPathRef = useRef('');
+  defaultDataPathRef.current = defaultDataPath;
 
   const [activeSection, setActiveSectionRaw] = useState<SidebarSection>('home');
   const [selectedTodoId, setSelectedTodoId] = useState<string | null>(null);
@@ -458,6 +466,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     customDayMarks,
     achievements,
     focusSessions,
+    purgedTodoIds,
+    purgedNoteIds,
     settings
   });
   stateRef.current = {
@@ -467,6 +477,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     customDayMarks,
     achievements,
     focusSessions,
+    purgedTodoIds,
+    purgedNoteIds,
     settings
   };
 
@@ -568,6 +580,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         setSettings(res.settings);
         setActiveDataPath(res.activeDataPath);
         setDefaultDataPath(res.defaultDataPath);
+        defaultDataPathRef.current = res.defaultDataPath;
         if (!isSecondaryWindow) {
           void window.pulseNote
             .setGlobalQuickCaptureShortcut({
@@ -590,6 +603,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setCustomDayMarks(res.snapshot.customDayMarks ?? {});
           setAchievements(res.snapshot.achievements ?? defaultAchievementState(false));
           setFocusSessions(res.snapshot.focusSessions ?? []);
+          setPurgedTodoIds(res.snapshot.purgedTodoIds ?? {});
+          setPurgedNoteIds(res.snapshot.purgedNoteIds ?? {});
           skipNextSaveRef.current = true;
           if (res.recoveredFromBackup && !isSecondaryWindow) {
             showToast(`检测到数据文件异常，已自动从备份恢复（${res.recoveredFromBackup}）`);
@@ -603,6 +618,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setTags(DEFAULT_TAGS);
           setAchievements(defaultAchievementState(true));
           setFocusSessions([]);
+          setPurgedTodoIds({});
+          setPurgedNoteIds({});
           skipNextSaveRef.current = true;
         } else if (res.isFirstRun && !isSecondaryWindow) {
           const seed = buildSeedSnapshot();
@@ -611,6 +628,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setTags(seed.tags);
           setAchievements(seed.achievements ?? defaultAchievementState(true));
           setFocusSessions([]);
+          setPurgedTodoIds({});
+          setPurgedNoteIds({});
           skipNextSaveRef.current = false;
           if (!res.settings.onboardingCompleted) {
             setOnboardingOpen(true);
@@ -621,6 +640,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           setTags(DEFAULT_TAGS);
           setAchievements(defaultAchievementState(true));
           setFocusSessions([]);
+          setPurgedTodoIds({});
+          setPurgedNoteIds({});
           skipNextSaveRef.current = true;
         }
         setLoaded(true);
@@ -646,6 +667,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       customDayMarks?: Record<string, CustomDayMark>;
       achievements?: AchievementState;
       focusSessions?: FocusSession[];
+      purgedTodoIds?: Record<string, string>;
+      purgedNoteIds?: Record<string, string>;
       settings?: AppSettings;
     }) => {
       if (saveTimerRef.current) {
@@ -657,6 +680,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
 
       const cur = stateRef.current;
       const nextFocusSessions = overrides?.focusSessions ?? cur.focusSessions;
+      const nextPurgedTodoIds = overrides?.purgedTodoIds ?? cur.purgedTodoIds;
+      const nextPurgedNoteIds = overrides?.purgedNoteIds ?? cur.purgedNoteIds;
       const snapshot: WorkspaceSnapshot = {
         schemaVersion: 1,
         todos: overrides?.todos ?? cur.todos,
@@ -665,6 +690,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         customDayMarks: overrides?.customDayMarks ?? cur.customDayMarks,
         achievements: overrides?.achievements ?? cur.achievements,
         ...(nextFocusSessions.length > 0 ? { focusSessions: nextFocusSessions } : {}),
+        ...(Object.keys(nextPurgedTodoIds).length > 0
+          ? { purgedTodoIds: nextPurgedTodoIds }
+          : {}),
+        ...(Object.keys(nextPurgedNoteIds).length > 0
+          ? { purgedNoteIds: nextPurgedNoteIds }
+          : {}),
         updatedAt: new Date().toISOString()
       };
       const nextSettings = overrides?.settings ?? cur.settings;
@@ -693,7 +724,7 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     saveTimerRef.current = window.setTimeout(() => {
       persistSnapshotNow();
     }, 320);
-  }, [todos, notes, tags, customDayMarks, achievements, focusSessions, loaded, persistSnapshotNow]);
+  }, [todos, notes, tags, customDayMarks, achievements, focusSessions, purgedTodoIds, purgedNoteIds, loaded, persistSnapshotNow]);
 
   // Flush any pending debounced write on window unload / hide
   useEffect(() => {
@@ -719,6 +750,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const nextMarks = snapshot.customDayMarks ?? {};
       const nextAch = snapshot.achievements ?? stateRef.current.achievements;
       const nextSessions = snapshot.focusSessions ?? [];
+      const nextPurgedTodos = snapshot.purgedTodoIds ?? {};
+      const nextPurgedNotes = snapshot.purgedNoteIds ?? {};
       stateRef.current = {
         todos: snapshot.todos,
         notes: snapshot.notes,
@@ -726,6 +759,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         customDayMarks: nextMarks,
         achievements: nextAch,
         focusSessions: nextSessions,
+        purgedTodoIds: nextPurgedTodos,
+        purgedNoteIds: nextPurgedNotes,
         settings: remoteSettings
       };
       setTodos(snapshot.todos);
@@ -736,6 +771,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         setAchievements(snapshot.achievements);
       }
       setFocusSessions(nextSessions);
+      setPurgedTodoIds(nextPurgedTodos);
+      setPurgedNoteIds(nextPurgedNotes);
       setSettings(remoteSettings);
     });
   }, []);
@@ -1157,6 +1194,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const nowISO = new Date().toISOString();
       const target = stateRef.current.todos.find((t) => t.id === id);
       if (!target || !target.isDeleted) return;
+      if (stateRef.current.purgedTodoIds[id]) {
+        const nextPurged = { ...stateRef.current.purgedTodoIds };
+        delete nextPurged[id];
+        stateRef.current.purgedTodoIds = nextPurged;
+        setPurgedTodoIds(nextPurged);
+      }
       setTodos((prev) =>
         prev.map((t) => (t.id === id ? { ...t, isDeleted: false, updatedAt: nowISO } : t))
       );
@@ -1167,6 +1210,10 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
 
   const permanentlyDeleteTodo = useCallback(
     (id: string) => {
+      const nowISO = new Date().toISOString();
+      const nextPurged = { ...stateRef.current.purgedTodoIds, [id]: nowISO };
+      stateRef.current.purgedTodoIds = nextPurged;
+      setPurgedTodoIds(nextPurged);
       setTodos((prev) => prev.filter((t) => t.id !== id));
       showToast('已永久删除该待办');
     },
@@ -1667,6 +1714,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const nowISO = new Date().toISOString();
       const target = stateRef.current.notes.find((n) => n.id === id);
       if (!target || !target.isDeleted) return;
+      if (stateRef.current.purgedNoteIds[id]) {
+        const nextPurged = { ...stateRef.current.purgedNoteIds };
+        delete nextPurged[id];
+        stateRef.current.purgedNoteIds = nextPurged;
+        setPurgedNoteIds(nextPurged);
+      }
       setNotes((prev) =>
         prev.map((n) => (n.id === id ? { ...n, isDeleted: false, updatedAt: nowISO } : n))
       );
@@ -1677,6 +1730,10 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
 
   const permanentlyDeleteNote = useCallback(
     (id: string) => {
+      const nowISO = new Date().toISOString();
+      const nextPurged = { ...stateRef.current.purgedNoteIds, [id]: nowISO };
+      stateRef.current.purgedNoteIds = nextPurged;
+      setPurgedNoteIds(nextPurged);
       setNotes((prev) => prev.filter((n) => n.id !== id));
       showToast('已永久删除该笔记');
     },
@@ -1684,10 +1741,23 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
   );
 
   const emptyTrash = useCallback(() => {
-    const count =
-      stateRef.current.todos.filter((t) => t.isDeleted).length +
-      stateRef.current.notes.filter((n) => n.isDeleted).length;
+    const deletedTodoIds = stateRef.current.todos.filter((t) => t.isDeleted).map((t) => t.id);
+    const deletedNoteIds = stateRef.current.notes.filter((n) => n.isDeleted).map((n) => n.id);
+    const count = deletedTodoIds.length + deletedNoteIds.length;
     if (count === 0) return;
+    const nowISO = new Date().toISOString();
+    if (deletedTodoIds.length > 0) {
+      const nextPurgedTodos = { ...stateRef.current.purgedTodoIds };
+      for (const id of deletedTodoIds) nextPurgedTodos[id] = nowISO;
+      stateRef.current.purgedTodoIds = nextPurgedTodos;
+      setPurgedTodoIds(nextPurgedTodos);
+    }
+    if (deletedNoteIds.length > 0) {
+      const nextPurgedNotes = { ...stateRef.current.purgedNoteIds };
+      for (const id of deletedNoteIds) nextPurgedNotes[id] = nowISO;
+      stateRef.current.purgedNoteIds = nextPurgedNotes;
+      setPurgedNoteIds(nextPurgedNotes);
+    }
     setTodos((prev) => prev.filter((t) => !t.isDeleted));
     setNotes((prev) => prev.filter((n) => !n.isDeleted));
     lastDeletedRef.current = null;
@@ -1893,6 +1963,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         ...(stateRef.current.focusSessions.length > 0
           ? { focusSessions: stateRef.current.focusSessions }
           : {}),
+        ...(Object.keys(stateRef.current.purgedTodoIds).length > 0
+          ? { purgedTodoIds: stateRef.current.purgedTodoIds }
+          : {}),
+        ...(Object.keys(stateRef.current.purgedNoteIds).length > 0
+          ? { purgedNoteIds: stateRef.current.purgedNoteIds }
+          : {}),
         updatedAt: new Date().toISOString()
       };
       void window.pulseNote.broadcastState({ snapshot, settings: merged });
@@ -1905,8 +1981,16 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
     async (
       nextFolder: string,
       extraSettingsPatch?: Partial<AppSettings>
-    ): Promise<{ ok: boolean; mergedFromTarget?: boolean; error?: string }> => {
-      const normalizedFolder = nextFolder.trim();
+    ): Promise<{ ok: boolean; mergedFromTarget?: boolean; activeDataPath?: string; error?: string }> => {
+      const plat = window.pulseNote?.platform;
+      let normalizedFolder = sanitizeFolderPathInput(nextFolder, plat);
+      if (
+        normalizedFolder &&
+        defaultDataPathRef.current &&
+        areFolderPathsEqual(normalizedFolder, defaultDataPathRef.current, plat)
+      ) {
+        normalizedFolder = '';
+      }
       const cur = stateRef.current;
 
       // Flush any unsaved snapshot to the current folder first before reading/switching
@@ -1925,6 +2009,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
             customDayMarks: cur.customDayMarks,
             achievements: cur.achievements,
             ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
+            ...(Object.keys(cur.purgedTodoIds).length > 0
+              ? { purgedTodoIds: cur.purgedTodoIds }
+              : {}),
+            ...(Object.keys(cur.purgedNoteIds).length > 0
+              ? { purgedNoteIds: cur.purgedNoteIds }
+              : {}),
             updatedAt: new Date().toISOString()
           };
           await window.pulseNote.saveWorkspace(preSnapshot);
@@ -1954,6 +2044,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         customDayMarks: cur.customDayMarks,
         achievements: cur.achievements,
         ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
+        ...(Object.keys(cur.purgedTodoIds).length > 0
+          ? { purgedTodoIds: cur.purgedTodoIds }
+          : {}),
+        ...(Object.keys(cur.purgedNoteIds).length > 0
+          ? { purgedNoteIds: cur.purgedNoteIds }
+          : {}),
         updatedAt: new Date().toISOString()
       };
 
@@ -1974,11 +2070,16 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         showToast(`更改数据目录失败：${errMsg}`);
         return { ok: false, error: errMsg };
       }
+      if (normalizedFolder && saveSettingsRes.activeDataPath) {
+        mergedSettings.customStorageFolderPath = saveSettingsRes.activeDataPath;
+      }
 
       const nextTags = finalSnapshot.tags.length > 0 ? finalSnapshot.tags : DEFAULT_TAGS;
       const nextMarks = finalSnapshot.customDayMarks ?? {};
       const nextAch = finalSnapshot.achievements ?? cur.achievements;
       const nextSessions = finalSnapshot.focusSessions ?? [];
+      const nextPurgedTodos = finalSnapshot.purgedTodoIds ?? {};
+      const nextPurgedNotes = finalSnapshot.purgedNoteIds ?? {};
       const snapshotToPersist: WorkspaceSnapshot = {
         schemaVersion: 1,
         todos: finalSnapshot.todos,
@@ -1987,6 +2088,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         customDayMarks: nextMarks,
         achievements: nextAch,
         ...(nextSessions.length > 0 ? { focusSessions: nextSessions } : {}),
+        ...(Object.keys(nextPurgedTodos).length > 0
+          ? { purgedTodoIds: nextPurgedTodos }
+          : {}),
+        ...(Object.keys(nextPurgedNotes).length > 0
+          ? { purgedNoteIds: nextPurgedNotes }
+          : {}),
         updatedAt: new Date().toISOString()
       };
 
@@ -2009,6 +2116,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         customDayMarks: nextMarks,
         achievements: nextAch,
         focusSessions: nextSessions,
+        purgedTodoIds: nextPurgedTodos,
+        purgedNoteIds: nextPurgedNotes,
         settings: mergedSettings
       };
       setTodos(snapshotToPersist.todos);
@@ -2017,6 +2126,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       setCustomDayMarks(nextMarks);
       setAchievements(nextAch);
       setFocusSessions(nextSessions);
+      setPurgedTodoIds(nextPurgedTodos);
+      setPurgedNoteIds(nextPurgedNotes);
       setSettings(mergedSettings);
       if (saveSettingsRes.activeDataPath) setActiveDataPath(saveSettingsRes.activeDataPath);
 
@@ -2041,7 +2152,11 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       }
 
       void window.pulseNote.broadcastState({ snapshot: snapshotToPersist, settings: mergedSettings });
-      return { ok: true, mergedFromTarget: Boolean(targetRead.snapshot) };
+      return {
+        ok: true,
+        mergedFromTarget: Boolean(targetRead.snapshot),
+        activeDataPath: saveSettingsRes.activeDataPath
+      };
     },
     [showToast]
   );
@@ -2460,6 +2575,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       ...(stateRef.current.focusSessions.length > 0
         ? { focusSessions: stateRef.current.focusSessions }
         : {}),
+      ...(Object.keys(stateRef.current.purgedTodoIds).length > 0
+        ? { purgedTodoIds: stateRef.current.purgedTodoIds }
+        : {}),
+      ...(Object.keys(stateRef.current.purgedNoteIds).length > 0
+        ? { purgedNoteIds: stateRef.current.purgedNoteIds }
+        : {}),
       updatedAt: new Date().toISOString()
     };
     const res = await window.pulseNote.exportAllMarkdown({ snapshot });
@@ -2480,6 +2601,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       customDayMarks: cur.customDayMarks,
       achievements: cur.achievements,
       ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
+      ...(Object.keys(cur.purgedTodoIds).length > 0
+        ? { purgedTodoIds: cur.purgedTodoIds }
+        : {}),
+      ...(Object.keys(cur.purgedNoteIds).length > 0
+        ? { purgedNoteIds: cur.purgedNoteIds }
+        : {}),
       updatedAt: new Date().toISOString()
     };
     const res = await window.pulseNote.exportWorkspaceBackup(snapshot);
@@ -2529,6 +2656,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         customDayMarks: cur.customDayMarks,
         achievements: cur.achievements,
         ...(cur.focusSessions.length > 0 ? { focusSessions: cur.focusSessions } : {}),
+        ...(Object.keys(cur.purgedTodoIds).length > 0
+          ? { purgedTodoIds: cur.purgedTodoIds }
+          : {}),
+        ...(Object.keys(cur.purgedNoteIds).length > 0
+          ? { purgedNoteIds: cur.purgedNoteIds }
+          : {}),
         updatedAt: new Date().toISOString()
       };
 
@@ -2542,6 +2675,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       const nextMarks = nextSnapshot.customDayMarks ?? {};
       const nextAch = nextSnapshot.achievements ?? cur.achievements;
       const nextSessions = nextSnapshot.focusSessions ?? [];
+      const nextPurgedTodos = nextSnapshot.purgedTodoIds ?? {};
+      const nextPurgedNotes = nextSnapshot.purgedNoteIds ?? {};
 
       storageProtectedRef.current = false;
       setStorageLoadError(null);
@@ -2552,7 +2687,9 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
         tags: nextTags,
         customDayMarks: nextMarks,
         achievements: nextAch,
-        focusSessions: nextSessions
+        focusSessions: nextSessions,
+        purgedTodoIds: nextPurgedTodos,
+        purgedNoteIds: nextPurgedNotes
       };
       setTodos(nextSnapshot.todos);
       setNotes(nextSnapshot.notes);
@@ -2560,13 +2697,17 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
       setCustomDayMarks(nextMarks);
       setAchievements(nextAch);
       setFocusSessions(nextSessions);
+      setPurgedTodoIds(nextPurgedTodos);
+      setPurgedNoteIds(nextPurgedNotes);
       persistSnapshotNow({
         todos: nextSnapshot.todos,
         notes: nextSnapshot.notes,
         tags: nextTags,
         customDayMarks: nextMarks,
         achievements: nextAch,
-        focusSessions: nextSessions
+        focusSessions: nextSessions,
+        purgedTodoIds: nextPurgedTodos,
+        purgedNoteIds: nextPurgedNotes
       });
 
       const finalInfo = summarizeBackupSnapshot(nextSnapshot);
@@ -2612,6 +2753,12 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
           ...(stateRef.current.focusSessions.length > 0
             ? { focusSessions: stateRef.current.focusSessions }
             : {}),
+          ...(Object.keys(stateRef.current.purgedTodoIds).length > 0
+            ? { purgedTodoIds: stateRef.current.purgedTodoIds }
+            : {}),
+          ...(Object.keys(stateRef.current.purgedNoteIds).length > 0
+            ? { purgedNoteIds: stateRef.current.purgedNoteIds }
+            : {}),
           updatedAt: new Date().toISOString()
         };
         const res = await window.pulseNote.webdavSync({ snapshot, settings: curSettings });
@@ -2626,9 +2773,28 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
             customDayMarks: liveNow.customDayMarks,
             achievements: liveNow.achievements,
             ...(liveNow.focusSessions.length > 0 ? { focusSessions: liveNow.focusSessions } : {}),
+            ...(Object.keys(liveNow.purgedTodoIds).length > 0
+              ? { purgedTodoIds: liveNow.purgedTodoIds }
+              : {}),
+            ...(Object.keys(liveNow.purgedNoteIds).length > 0
+              ? { purgedNoteIds: liveNow.purgedNoteIds }
+              : {}),
             updatedAt: new Date().toISOString()
           };
           const reconciled = mergeSnapshots(liveSnapshot, res.merged);
+          const nextPurgedTodos = reconciled.purgedTodoIds ?? {};
+          const nextPurgedNotes = reconciled.purgedNoteIds ?? {};
+          stateRef.current = {
+            ...liveNow,
+            todos: reconciled.todos,
+            notes: reconciled.notes,
+            tags: reconciled.tags.length > 0 ? reconciled.tags : DEFAULT_TAGS,
+            customDayMarks: reconciled.customDayMarks ?? {},
+            achievements: reconciled.achievements ?? liveNow.achievements,
+            focusSessions: reconciled.focusSessions ?? [],
+            purgedTodoIds: nextPurgedTodos,
+            purgedNoteIds: nextPurgedNotes
+          };
           setTodos(reconciled.todos);
           setNotes(reconciled.notes);
           setTags(reconciled.tags.length > 0 ? reconciled.tags : DEFAULT_TAGS);
@@ -2637,6 +2803,8 @@ export const AppProvider: React.FC<{ isSecondaryWindow?: boolean; children: Reac
             setAchievements(reconciled.achievements);
           }
           setFocusSessions(reconciled.focusSessions ?? []);
+          setPurgedTodoIds(nextPurgedTodos);
+          setPurgedNoteIds(nextPurgedNotes);
           const hhmm = new Date().toTimeString().slice(0, 5);
           setSyncStatusText(`上次同步 ${hhmm}`);
           if (!silent) showToast(res.message);

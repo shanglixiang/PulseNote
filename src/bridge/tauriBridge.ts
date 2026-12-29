@@ -26,6 +26,7 @@ import {
 } from '../shared/typoraParser';
 import { dayKey, weekKey } from '../shared/dateHelpers';
 import { buildBackupFileName } from '../shared/backup';
+import { sanitizeFolderPathInput } from '../shared/settingsDraft';
 import { syncSnapshotWithRemote } from '../shared/webdavSync';
 import {
   GITHUB_LATEST_RELEASE_API,
@@ -287,12 +288,15 @@ export function installTauriBridge(): void {
     },
 
     async loadWorkspaceAtFolder(customFolder) {
+      const sanitized = customFolder
+        ? sanitizeFolderPathInput(customFolder, api.platform)
+        : '';
       const raw = await invoke<{
         rawSnapshot: unknown;
         exists: boolean;
         loadError?: string | null;
       }>('read_workspace_at_folder', {
-        customFolder: customFolder?.trim() ? customFolder.trim() : null
+        customFolder: sanitized || null
       });
       const snapshot = raw.rawSnapshot ? normalizeWorkspaceSnapshot(raw.rawSnapshot) : null;
       return {
@@ -304,19 +308,33 @@ export function installTauriBridge(): void {
 
     async saveWorkspace(snapshot) {
       try {
+        const sanitizedCustom = sanitizeFolderPathInput(
+          cachedSettings.customStorageFolderPath || '',
+          api.platform
+        );
         await invoke('save_workspace_json', {
           snapshot,
-          customFolder: cachedSettings.customStorageFolderPath || null
+          customFolder: sanitizedCustom || null
         });
         if (
           cachedSettings.autoExportMarkdownMirror &&
           cachedSettings.markdownMirrorFolderPath?.trim()
         ) {
-          const files = buildAllMarkdownFiles(snapshot);
-          await invoke('write_text_files', {
-            baseDir: cachedSettings.markdownMirrorFolderPath.trim(),
-            files
-          });
+          try {
+            const files = buildAllMarkdownFiles(snapshot);
+            const mirrorDir = sanitizeFolderPathInput(
+              cachedSettings.markdownMirrorFolderPath,
+              api.platform
+            );
+            if (mirrorDir) {
+              await invoke('write_text_files', {
+                baseDir: mirrorDir,
+                files
+              });
+            }
+          } catch (mirrorErr) {
+            console.warn('[PulseNote] markdown mirror export failed:', mirrorErr);
+          }
         }
         return { ok: true };
       } catch (err) {
@@ -326,11 +344,19 @@ export function installTauriBridge(): void {
 
     async saveSettings(settings) {
       try {
+        const sanitizedCustom = sanitizeFolderPathInput(
+          settings.customStorageFolderPath || '',
+          api.platform
+        );
+        const normalizedSettings: AppSettings = {
+          ...settings,
+          customStorageFolderPath: sanitizedCustom
+        };
         const activeDataPath = await invoke<string>('save_settings_json', {
-          settings,
-          customFolder: settings.customStorageFolderPath?.trim() || null
+          settings: normalizedSettings,
+          customFolder: sanitizedCustom || null
         });
-        cachedSettings = settings;
+        cachedSettings = normalizedSettings;
         return { ok: true, activeDataPath };
       } catch (err) {
         return {
@@ -342,8 +368,12 @@ export function installTauriBridge(): void {
     },
 
     async revealDataFolder() {
+      const sanitizedCustom = sanitizeFolderPathInput(
+        cachedSettings.customStorageFolderPath || '',
+        api.platform
+      );
       await invoke('reveal_data_folder', {
-        customFolder: cachedSettings.customStorageFolderPath || null
+        customFolder: sanitizedCustom || null
       });
     },
 

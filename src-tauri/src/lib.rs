@@ -478,15 +478,32 @@ async fn pick_folder(
     initial_dir: Option<String>,
 ) -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    // On Windows, rfd::AsyncFileDialog runs IModalWindow::Show on a worker thread; passing the main
+    // WebView2 HWND as parent across threads can cause hangs or silently hide the picker.
+    #[cfg(not(target_os = "windows"))]
     let mut builder = app.dialog().file().set_parent(&window);
+    #[cfg(target_os = "windows")]
+    let mut builder = {
+        let _ = &window;
+        app.dialog().file()
+    };
     if let Some(t) = title {
         builder = builder.set_title(t);
     }
     if let Some(dir_str) = initial_dir {
-        let trimmed = dir_str.trim();
-        if !trimmed.is_empty() {
-            let p = storage::normalize_fs_path(std::path::Path::new(trimmed));
-            if p.is_dir() {
+        let clean = storage::sanitize_folder_path_str(&dir_str);
+        if !clean.is_empty() {
+            let p: std::path::PathBuf = std::path::PathBuf::from(&clean).components().collect();
+            #[cfg(target_os = "windows")]
+            let use_initial = {
+                let is_default_appdata = storage::default_data_dir(&app)
+                    .map(|d| d.to_string_lossy().eq_ignore_ascii_case(&p.to_string_lossy()))
+                    .unwrap_or(false);
+                !is_default_appdata && p.is_dir() && std::fs::read_dir(&p).is_ok()
+            };
+            #[cfg(not(target_os = "windows"))]
+            let use_initial = p.is_dir();
+            if use_initial {
                 builder = builder.set_directory(p);
             }
         }
@@ -510,7 +527,13 @@ async fn pick_files(
     filter_name: Option<String>,
 ) -> Vec<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    #[cfg(not(target_os = "windows"))]
     let mut builder = app.dialog().file().set_parent(&window);
+    #[cfg(target_os = "windows")]
+    let mut builder = {
+        let _ = &window;
+        app.dialog().file()
+    };
     if let Some(t) = title {
         builder = builder.set_title(t);
     }
@@ -551,7 +574,13 @@ async fn save_file_dialog(
     filter_name: Option<String>,
 ) -> Option<String> {
     let (tx, rx) = tokio::sync::oneshot::channel();
+    #[cfg(not(target_os = "windows"))]
     let mut builder = app.dialog().file().set_parent(&window);
+    #[cfg(target_os = "windows")]
+    let mut builder = {
+        let _ = &window;
+        app.dialog().file()
+    };
     if let Some(t) = title {
         builder = builder.set_title(t);
     }

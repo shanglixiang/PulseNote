@@ -892,14 +892,12 @@ const MainWorkspaceShell: React.FC = () => {
             type="button"
             className="sidebar-footer-btn"
             style={{
-              flex: '0 0 auto',
-              padding: '0 9px',
               color: focusTimer.phase !== 'idle' ? '#f43f5e' : undefined
             }}
             onClick={() => setFocusCockpitOpen(true)}
             title="番茄专注计时器与今日耗时记录"
           >
-            <Timer size={14} />
+            <Timer size={13} />
             {focusTimer.phase !== 'idle' ? (
               <span style={{ fontVariantNumeric: 'tabular-nums', fontWeight: 700, fontSize: 11.5 }}>
                 {formatDurationClock(
@@ -909,35 +907,47 @@ const MainWorkspaceShell: React.FC = () => {
                 )}
               </span>
             ) : todayFocusSummary.totalMinutes > 0 ? (
-              <span className="nav-badge">{todayFocusSummary.totalMinutes}m</span>
+              <span style={{ fontVariantNumeric: 'tabular-nums', fontSize: 11.5 }}>
+                {todayFocusSummary.totalMinutes}m
+              </span>
             ) : (
-              '专注'
+              <span>专注</span>
             )}
           </button>
           <button
             type="button"
             className="sidebar-footer-btn"
             onClick={() => openSettingsTab(updateInfo?.hasUpdate ? 'about' : 'reminders')}
-            title={isMac ? '偏好设置 (⌘,)' : '偏好设置 (Ctrl+,)'}
+            title={
+              updateInfo?.hasUpdate
+                ? `偏好设置 · 发现新版本 v${updateInfo.latestVersion}`
+                : isMac
+                  ? '偏好设置 (⌘,)'
+                  : '偏好设置 (Ctrl+,)'
+            }
           >
-            <Settings size={14} /> 设置
+            <Settings size={13} />
+            <span>设置</span>
             {updateInfo?.hasUpdate && (
               <span
-                className="tag-dot"
-                style={{ background: '#10b981', marginLeft: 2 }}
+                className="sidebar-footer-dot"
                 title={`发现新版本 v${updateInfo.latestVersion}`}
               />
             )}
           </button>
           <button
             type="button"
-            className="sidebar-footer-btn"
-            style={{ flex: '0 0 auto', padding: '0 9px' }}
+            className="sidebar-footer-btn sidebar-footer-btn-icon"
             onClick={() => setTrashOpen(true)}
             title={`回收站（${trashCount} 项）`}
+            aria-label={`回收站（${trashCount} 项）`}
           >
             <Trash2 size={14} />
-            {trashCount > 0 && <span className="nav-badge">{trashCount}</span>}
+            {trashCount > 0 && (
+              <span className="sidebar-footer-badge">
+                {trashCount > 99 ? '99+' : trashCount}
+              </span>
+            )}
           </button>
           {settings.webDAVEnabled && (
             <button
@@ -945,9 +955,10 @@ const MainWorkspaceShell: React.FC = () => {
               className="sidebar-footer-btn"
               disabled={isSyncing}
               onClick={() => void triggerWebDAVSync(false)}
-              title="立即双向同步坚果云 / WebDAV"
+              title={isSyncing ? '正在同步坚果云 / WebDAV...' : '立即双向同步坚果云 / WebDAV'}
             >
-              <RefreshCw size={14} /> {isSyncing ? '同步中' : '同步'}
+              <RefreshCw size={13} className={isSyncing ? 'spin' : undefined} />
+              <span>同步</span>
             </button>
           )}
         </div>

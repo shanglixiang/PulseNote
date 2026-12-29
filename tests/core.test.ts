@@ -52,8 +52,10 @@ import {
 import { mergeSnapshots } from '../src/shared/merge';
 import { generateWeeklySummary } from '../src/shared/summary';
 import {
+  areFolderPathsEqual,
   EDITABLE_SETTINGS_KEYS,
   hasSettingsKeysChanged,
+  sanitizeFolderPathInput,
   sanitizeSettingsDraft,
   SYNC_SETTINGS_KEYS
 } from '../src/shared/settingsDraft';
@@ -1280,4 +1282,122 @@ test('settingsDraft dirty detection ignores background bookkeeping fields and sa
   assert.equal(sanitized.webDAVProxyMode, 'custom');
   assert.equal(sanitized.webDAVProxyURL, 'http://127.0.0.1:7890');
   assert.equal(sanitized.webDAVAutoSyncMinutes, 120);
+});
+
+test('sanitizeFolderPathInput and areFolderPathsEqual handle Windows and POSIX paths cleanly', () => {
+  assert.equal(sanitizeFolderPathInput('  "D:\\PulseNoteData"  ', 'win32'), 'D:\\PulseNoteData');
+  assert.equal(sanitizeFolderPathInput("'D:\\PulseNoteData\\'", 'win32'), 'D:\\PulseNoteData');
+  assert.equal(sanitizeFolderPathInput('\\\\?\\D:\\PulseNoteData\\', 'win32'), 'D:\\PulseNoteData');
+  assert.equal(sanitizeFolderPathInput('\\\\?\\UNC\\nas\\share\\data\\', 'win32'), '\\\\nas\\share\\data');
+  assert.equal(sanitizeFolderPathInput('D:/PulseNote/Data/', 'win32'), 'D:\\PulseNote\\Data');
+  assert.equal(sanitizeFolderPathInput('D:', 'win32'), 'D:\\');
+  assert.equal(sanitizeFolderPathInput('D:/', 'win32'), 'D:\\');
+  assert.equal(sanitizeFolderPathInput('/Users/test/PulseNote/', 'darwin'), '/Users/test/PulseNote');
+  assert.equal(sanitizeFolderPathInput('  "/Users/test/PulseNote/"  ', 'darwin'), '/Users/test/PulseNote');
+  assert.equal(sanitizeFolderPathInput('/', 'darwin'), '/');
+
+  assert.equal(areFolderPathsEqual('D:\\PulseNoteData\\', 'd:/pulsenotedata', 'win32'), true);
+  assert.equal(areFolderPathsEqual('"D:\\Data"', 'D:\\Data', 'win32'), true);
+  assert.equal(areFolderPathsEqual('D:\\Data', 'E:\\Data', 'win32'), false);
+  assert.equal(areFolderPathsEqual('/Users/a/Data/', '/Users/a/Data', 'darwin'), true);
+  assert.equal(areFolderPathsEqual('/Users/a/Data', '/Users/a/data', 'darwin'), false);
+});
+
+test('mergeSnapshots honors permanent purge tombstones without resurrecting emptied trash items', () => {
+  const tOld = '2026-12-26T08:00:00.000Z';
+  const tPurge = '2026-12-26T10:00:00.000Z';
+  const tRestore = '2026-12-26T12:00:00.000Z';
+
+  const makeTodo = (id: string, isDeleted: boolean, updatedAt: string): TodoItem => ({
+    id,
+    title: `Todo ${id}`,
+    notes: '',
+    scope: 'daily',
+    targetDate: tOld,
+    dueDate: null,
+    parentWeeklyTodoID: null,
+    priority: 1,
+    tags: [],
+    isCompleted: false,
+    completedAt: null,
+    createdAt: tOld,
+    updatedAt,
+    reminder: null,
+    isPinned: false,
+    isDeleted
+  });
+
+  const makeNote = (id: string, kind: WorkNote['kind'], isDeleted: boolean, updatedAt: string): WorkNote => ({
+    id,
+    kind,
+    title: `Note ${id}`,
+    content: 'content',
+    dateKey: '2026-12-26',
+    tags: [],
+    isPinned: false,
+    createdAt: tOld,
+    updatedAt,
+    isDeleted
+  });
+
+  // Local emptied trash (items gone, purge tombstones recorded). Remote still holds deleted copies.
+  const local: WorkspaceSnapshot = {
+    schemaVersion: 1,
+    todos: [makeTodo('alive', false, tOld)],
+    notes: [],
+    tags: [],
+    purgedTodoIds: {
+      'trashed-todo': tPurge,
+      'restored-later': tPurge
+    },
+    purgedNoteIds: {
+      'trashed-note': tPurge,
+      'trashed-daily': tPurge
+    },
+    updatedAt: tPurge
+  };
+
+  const remote: WorkspaceSnapshot = {
+    schemaVersion: 1,
+    todos: [
+      makeTodo('alive', false, tOld),
+      makeTodo('trashed-todo', true, tRestore), // even newer isDeleted timestamp must stay purged
+      makeTodo('restored-later', false, tRestore) // explicitly restored/edited after purge -> survives!
+    ],
+    notes: [
+      makeNote('trashed-note', 'quickNote', true, tOld),
+      makeNote('trashed-daily', 'dailyLog', true, tOld)
+    ],
+    tags: [],
+    updatedAt: tRestore
+  };
+
+  const merged = mergeSnapshots(local, remote);
+  assert.deepEqual(
+    merged.todos.map((t) => t.id).sort(),
+    ['alive', 'restored-later']
+  );
+  assert.equal(merged.notes.length, 0);
+  // Tombstone survives for purged items, cleared for item restored after purge
+  assert.equal(merged.purgedTodoIds?.['trashed-todo'], tPurge);
+  assert.equal(merged.purgedTodoIds?.['restored-later'], undefined);
+  assert.equal(merged.purgedNoteIds?.['trashed-note'], tPurge);
+  assert.equal(merged.purgedNoteIds?.['trashed-daily'], tPurge);
+
+  // Normalization preserves purge maps and stays backward-compatible when omitted
+  const normalized = normalizeWorkspaceSnapshot(merged);
+  assert.equal(normalized?.purgedTodoIds?.['trashed-todo'], tPurge);
+  assert.equal(normalized?.purgedNoteIds?.['trashed-note'], tPurge);
+
+  const legacy = normalizeWorkspaceSnapshot({ schemaVersion: 1, todos: [], notes: [], tags: [], updatedAt: tOld });
+  assert.equal(legacy?.purgedTodoIds, undefined);
+  assert.equal(legacy?.purgedNoteIds, undefined);
+
+  // Purge tombstone propagates in reverse direction too (remote purged, local still holds trashed item)
+  const reverse = mergeSnapshots(
+    { schemaVersion: 1, todos: [makeTodo('trashed-todo', true, tOld)], notes: [], tags: [], updatedAt: tOld },
+    { schemaVersion: 1, todos: [], notes: [], tags: [], purgedTodoIds: { 'trashed-todo': tPurge }, updatedAt: tPurge }
+  );
+  assert.equal(reverse.todos.length, 0);
+  assert.equal(reverse.purgedTodoIds?.['trashed-todo'], tPurge);
 });

@@ -169,3 +169,42 @@ test('non-success HTTP statuses surface to caller', async () => {
   assert.equal(res.ok, false);
   assert.equal(!res.ok && res.status, 507);
 });
+
+test('emptied trash purge tombstones prevent remote WebDAV from resurrecting deleted items', async () => {
+  const tOld = '2026-12-26T01:00:00.000Z';
+  const tPurge = '2026-12-26T02:00:00.000Z';
+  const server = new FakeServer();
+  const remoteDeleted = { ...todo('gone-1', 'Deleted Task', tOld), isDeleted: true };
+  server.write(
+    JSON.stringify({
+      schemaVersion: 1,
+      todos: [todo('keep-1', 'Active Task', tOld), remoteDeleted],
+      notes: [],
+      tags: [],
+      customDayMarks: {},
+      updatedAt: tOld
+    })
+  );
+
+  // Local client emptied the recycle bin and recorded purge tombstone for `gone-1`
+  const local: WorkspaceSnapshot = {
+    schemaVersion: 1,
+    todos: [todo('keep-1', 'Active Task', tOld)],
+    notes: [],
+    tags: [],
+    customDayMarks: {},
+    purgedTodoIds: { 'gone-1': tPurge },
+    updatedAt: tPurge
+  };
+
+  const res = await syncSnapshotWithRemote(local, server.requester);
+  assert.equal(res.ok, true);
+  assert.ok(res.ok);
+  assert.deepEqual(res.merged.todos.map((t) => t.id), ['keep-1']);
+  assert.equal(res.merged.purgedTodoIds?.['gone-1'], tPurge);
+
+  // Remote WebDAV file is updated without the purged item and carries the tombstone
+  const uploaded = JSON.parse(server.body!) as WorkspaceSnapshot;
+  assert.deepEqual(uploaded.todos.map((t) => t.id), ['keep-1']);
+  assert.equal(uploaded.purgedTodoIds?.['gone-1'], tPurge);
+});

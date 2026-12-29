@@ -575,7 +575,22 @@ export interface WorkspaceSnapshot {
   customDayMarks?: Record<string, CustomDayMark>;
   achievements?: AchievementState;
   focusSessions?: FocusSession[];
+  purgedTodoIds?: Record<string, string>;
+  purgedNoteIds?: Record<string, string>;
   updatedAt: string;
+}
+
+function normalizePurgeMap(raw: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [id, tsVal] of Object.entries(raw as Record<string, unknown>)) {
+    const cleanId = id.trim();
+    if (!cleanId) continue;
+    if (typeof tsVal === 'string' && tsVal.trim()) {
+      out[cleanId] = tsVal.trim();
+    }
+  }
+  return out;
 }
 
 export type ReminderAlertPayload =
@@ -795,6 +810,9 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
       };
     });
 
+  const purgedTodoIds = normalizePurgeMap(obj.purgedTodoIds);
+  const purgedNoteIds = normalizePurgeMap(obj.purgedNoteIds);
+
   return {
     schemaVersion: Number(obj.schemaVersion ?? 1),
     todos,
@@ -803,6 +821,8 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshot | nu
     customDayMarks,
     ...(achievements ? { achievements } : {}),
     ...(focusSessions.length > 0 ? { focusSessions } : {}),
+    ...(Object.keys(purgedTodoIds).length > 0 ? { purgedTodoIds } : {}),
+    ...(Object.keys(purgedNoteIds).length > 0 ? { purgedNoteIds } : {}),
     updatedAt: String(obj.updatedAt ?? new Date().toISOString())
   };
 }

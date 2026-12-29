@@ -95,10 +95,66 @@ function sanitizeGitRepos(raw: unknown): GitRepoConfig[] {
   return out;
 }
 
+/**
+ * Sanitizes pasted or picked folder paths (strips quotes, Windows verbatim prefixes,
+ * normalizes slashes/drive roots/UNC paths) so comparisons and persistence stay consistent.
+ */
+export function sanitizeFolderPathInput(raw: string, platform?: string): string {
+  let s = (raw || '').trim();
+  while (
+    s.length >= 2 &&
+    ((s.startsWith('"') && s.endsWith('"')) ||
+      (s.startsWith("'") && s.endsWith("'")) ||
+      (s.startsWith('\u201c') && s.endsWith('\u201d')) ||
+      (s.startsWith('\u2018') && s.endsWith('\u2019')))
+  ) {
+    s = s.slice(1, -1).trim();
+  }
+  if (!s) return '';
+
+  const isWinPath = platform === 'win32' || /^[a-zA-Z]:/.test(s) || /^\\\\|^\/\//.test(s);
+  if (isWinPath) {
+    s = s.replace(/\//g, '\\');
+    if (s.toUpperCase().startsWith('\\\\?\\UNC\\')) {
+      s = '\\\\' + s.slice(8);
+    } else if (s.startsWith('\\\\?\\')) {
+      s = s.slice(4);
+    }
+    if (/^[a-zA-Z]:$/.test(s)) {
+      return `${s}\\`;
+    }
+    if (s.startsWith('\\\\')) {
+      const rest = s.slice(2).replace(/\\+/g, '\\').replace(/\\+$/, '');
+      return rest ? `\\\\${rest}` : '\\\\';
+    }
+    s = s.replace(/\\+/g, '\\');
+    if (/^[a-zA-Z]:\\+$/.test(s)) {
+      return `${s.slice(0, 2)}\\`;
+    }
+    return s.replace(/\\+$/, '');
+  }
+
+  return s === '/' ? '/' : s.replace(/\/+$/, '');
+}
+
+export function areFolderPathsEqual(a: string, b: string, platform?: string): boolean {
+  const sa = sanitizeFolderPathInput(a, platform);
+  const sb = sanitizeFolderPathInput(b, platform);
+  if (sa === sb) return true;
+  if (!sa || !sb) return false;
+  const bothWin =
+    platform === 'win32' ||
+    ((/^[a-zA-Z]:\\/.test(sa) || sa.startsWith('\\\\')) &&
+      (/^[a-zA-Z]:\\/.test(sb) || sb.startsWith('\\\\')));
+  return bothWin ? sa.toLowerCase() === sb.toLowerCase() : sa === sb;
+}
+
 function normalizeValueForCompare(key: keyof AppSettings, value: unknown): unknown {
+  if (key === 'customStorageFolderPath' || key === 'markdownMirrorFolderPath') {
+    const plat = typeof window !== 'undefined' ? window.pulseNote?.platform : undefined;
+    return typeof value === 'string' ? sanitizeFolderPathInput(value, plat) : '';
+  }
   if (
-    key === 'customStorageFolderPath' ||
-    key === 'markdownMirrorFolderPath' ||
     key === 'webDAVServerURL' ||
     key === 'webDAVUsername' ||
     key === 'webDAVPassword' ||
@@ -152,11 +208,12 @@ export function hasSettingsKeysChanged(
 
 export function sanitizeSettingsDraft(draft: AppSettings): Partial<AppSettings> {
   const patch: Partial<AppSettings> = {};
+  const plat = typeof window !== 'undefined' ? window.pulseNote?.platform : undefined;
   for (const key of EDITABLE_SETTINGS_KEYS) {
     const raw = draft[key];
-    if (
-      key === 'customStorageFolderPath' ||
-      key === 'markdownMirrorFolderPath' ||
+    if (key === 'customStorageFolderPath' || key === 'markdownMirrorFolderPath') {
+      patch[key] = (typeof raw === 'string' ? sanitizeFolderPathInput(raw, plat) : '') as never;
+    } else if (
       key === 'webDAVServerURL' ||
       key === 'webDAVUsername' ||
       key === 'webDAVPassword' ||
