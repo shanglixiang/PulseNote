@@ -757,7 +757,10 @@ button {
   line-height: 20px;
   font-weight: 500;
   color: var(--text-primary);
-  word-break: break-word;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .todo-row.completed .todo-title {

@@ -310,16 +310,12 @@ const MainWorkspaceShell: React.FC = () => {
     selectedTodoId,
     setSelectedTodoId,
     activeTodos,
-    activeNotes,
     activeTags,
     deletedTodos,
     deletedNotes,
     allTagGroups,
-    homePendingCount,
     todayPendingCount,
-    thisWeekPendingCount,
     importantPendingCount,
-    archiveWeeks,
     searchQuery,
     setSearchQuery,
     settingsOpen,
@@ -357,7 +353,6 @@ const MainWorkspaceShell: React.FC = () => {
   const isMac = window.pulseNote?.platform === 'darwin';
 
   const trashCount = deletedTodos.length + deletedNotes.length;
-  const quickNotesCount = activeNotes.filter((n) => n.kind === 'quickNote').length;
   const hiddenModules = settings.hiddenSidebarModules || [];
   const isModuleVisible = (id: SidebarModuleId) => !hiddenModules.includes(id);
 
@@ -570,7 +565,6 @@ const MainWorkspaceShell: React.FC = () => {
           >
             <Home size={15} />
             <span className="nav-item-label">首页工作台</span>
-            {homePendingCount > 0 && <span className="nav-badge">{homePendingCount}</span>}
           </button>
 
           {isModuleVisible('calendar') && (
@@ -613,7 +607,6 @@ const MainWorkspaceShell: React.FC = () => {
             >
               <Layers size={15} />
               <span className="nav-item-label">本周看板与总结</span>
-              {thisWeekPendingCount > 0 && <span className="nav-badge">{thisWeekPendingCount}</span>}
             </button>
           )}
 
@@ -645,7 +638,6 @@ const MainWorkspaceShell: React.FC = () => {
             >
               <Archive size={15} />
               <span className="nav-item-label">归档与总结中心</span>
-              <span className="nav-badge">{archiveWeeks.length}</span>
             </button>
           )}
 
@@ -660,7 +652,6 @@ const MainWorkspaceShell: React.FC = () => {
             >
               <StickyNote size={15} />
               <span className="nav-item-label">标签便签</span>
-              {quickNotesCount > 0 && <span className="nav-badge">{quickNotesCount}</span>}
             </button>
           )}
 
@@ -675,12 +666,8 @@ const MainWorkspaceShell: React.FC = () => {
             >
               <Trophy size={15} />
               <span className="nav-item-label">成就殿堂</span>
-              {achievementOverview.unseenCount > 0 ? (
+              {achievementOverview.unseenCount > 0 && (
                 <span className="nav-badge ach-unseen">+{achievementOverview.unseenCount}</span>
-              ) : (
-                <span className="nav-badge">
-                  {achievementOverview.unlockedCount}/{achievementOverview.totalCount}
-                </span>
               )}
             </button>
           )}

@@ -152,7 +152,7 @@ export const TodoRow: React.FC<TodoRowProps> = React.memo(
 
         <div className="todo-body">
           <div className="todo-title-line">
-            <span className="todo-title">{item.title}</span>
+            <span className="todo-title" title={item.title}>{item.title}</span>
           </div>
 
           {hasMeta && (
